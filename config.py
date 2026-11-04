@@ -1,0 +1,115 @@
+"""Environment-based configuration.
+
+Copy ``.env.example`` to ``.env`` and fill in the two empty API variables:
+
+    TELEGRAM_BOT_TOKEN=...
+    AI_API_KEY=...
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).with_name(".env"))
+
+
+def _env(name: str, default: str = "") -> str:
+    return os.getenv(name, default).strip()
+
+
+def _int_env(name: str, default: int, minimum: int = 1) -> int:
+    raw = _env(name)
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise SystemExit(f"{name} must be an integer, got {raw!r}") from exc
+    return max(minimum, value)
+
+
+def _float_env(name: str, default: float) -> float:
+    raw = _env(name)
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise SystemExit(f"{name} must be a number, got {raw!r}") from exc
+
+
+def _bool_env(name: str, default: bool) -> bool:
+    raw = _env(name)
+    if not raw:
+        return default
+    return raw.lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class Settings:
+    telegram_bot_token: str
+    ai_api_key: str
+    ai_base_url: str
+    ai_model: str
+    ai_system_prompt: str
+    ai_max_tokens: int
+    ai_temperature: float
+    context_check_with_ai: bool
+    context_max_messages: int
+    context_chunk_size: int
+    context_max_check_rounds: int
+    context_max_chars: int
+    history_max_messages: int
+    reject_while_busy: bool
+    busy_notice_cooldown: float
+    user_cooldown_seconds: float
+    max_concurrent_requests: int
+    log_level: str
+
+    @classmethod
+    def from_env(cls) -> Settings:
+        token = _env("TELEGRAM_BOT_TOKEN")
+        ai_key = _env("AI_API_KEY")
+
+        missing = []
+        if not token:
+            missing.append("TELEGRAM_BOT_TOKEN")
+        if not ai_key:
+            missing.append("AI_API_KEY")
+        if missing:
+            raise SystemExit(
+                "Missing required environment variable(s): "
+                + ", ".join(missing)
+                + ". Copy .env.example to .env and fill them in."
+            )
+
+        default_url = "https://api.openai.com/v1"
+        default_prompt = (
+            "You are a helpful assistant in a Telegram group chat. "
+            "Be concise and clear."
+        )
+
+        return cls(
+            telegram_bot_token=token,
+            ai_api_key=ai_key,
+            ai_base_url=(_env("AI_BASE_URL") or default_url).rstrip("/"),
+            ai_model=_env("AI_MODEL") or "gpt-4o-mini",
+            ai_system_prompt=_env("AI_SYSTEM_PROMPT") or default_prompt,
+            ai_max_tokens=_int_env("AI_MAX_TOKENS", 1024),
+            ai_temperature=_float_env("AI_TEMPERATURE", 0.7),
+            context_check_with_ai=_bool_env("CONTEXT_CHECK_WITH_AI", True),
+            context_max_messages=_int_env("CONTEXT_MAX_MESSAGES", 60),
+            context_chunk_size=_int_env("CONTEXT_CHUNK_SIZE", 12),
+            context_max_check_rounds=_int_env("CONTEXT_MAX_CHECK_ROUNDS", 6),
+            context_max_chars=_int_env("CONTEXT_MAX_CHARS", 12_000),
+            history_max_messages=_int_env("HISTORY_MAX_MESSAGES", 300),
+            reject_while_busy=_bool_env("REJECT_WHILE_BUSY", True),
+            busy_notice_cooldown=max(0.0, _float_env("BUSY_NOTICE_COOLDOWN", 15.0)),
+            user_cooldown_seconds=max(0.0, _float_env("USER_COOLDOWN_SECONDS", 5.0)),
+            max_concurrent_requests=_int_env("MAX_CONCURRENT_REQUESTS", 4),
+            log_level=_env("LOG_LEVEL", "INFO").upper(),
+        )
