@@ -49,6 +49,27 @@ def _bool_env(name: str, default: bool) -> bool:
     return raw.lower() in {"1", "true", "yes", "on"}
 
 
+def _int_set_env(name: str) -> frozenset[int]:
+    """Parse a comma/space-separated list of integers.
+
+    Unset or empty returns an empty frozenset. A malformed value aborts the
+    process, since silently ignoring it would quietly open (or close) access.
+    """
+    raw = _env(name)
+    if not raw:
+        return frozenset()
+    values: set[int] = set()
+    for part in raw.replace(",", " ").split():
+        try:
+            values.add(int(part))
+        except ValueError as exc:
+            raise SystemExit(
+                f"{name} must be a comma/space-separated list of integers, "
+                f"got {raw!r}"
+            ) from exc
+    return frozenset(values)
+
+
 @dataclass(frozen=True)
 class Settings:
     telegram_bot_token: str
@@ -68,6 +89,7 @@ class Settings:
     busy_notice_cooldown: float
     user_cooldown_seconds: float
     max_concurrent_requests: int
+    allowed_user_ids: frozenset[int]
     log_level: str
 
     @classmethod
@@ -111,5 +133,6 @@ class Settings:
             busy_notice_cooldown=max(0.0, _float_env("BUSY_NOTICE_COOLDOWN", 15.0)),
             user_cooldown_seconds=max(0.0, _float_env("USER_COOLDOWN_SECONDS", 5.0)),
             max_concurrent_requests=_int_env("MAX_CONCURRENT_REQUESTS", 4),
+            allowed_user_ids=_int_set_env("ALLOWED_USER_IDS"),
             log_level=_env("LOG_LEVEL", "INFO").upper(),
         )

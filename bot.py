@@ -71,6 +71,16 @@ def _user_id(message: Message) -> int | None:
     return None
 
 
+def _is_authorized(user_id: int | None, allowed: frozenset[int]) -> bool:
+    """Return True only for users on the allowlist.
+
+    An empty allowlist denies everyone (fail-closed). ``user_id`` may be None
+    for anonymous senders (e.g. a group admin posting as the channel); those
+    cannot be matched and are denied.
+    """
+    return user_id is not None and user_id in allowed
+
+
 def _to_chat_message(message: Message) -> ChatMessage | None:
     text = _message_text(message)
     if not text:
@@ -241,12 +251,20 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
     trigger = parse_trigger(text, context.bot.username)
     author = _author_name(message)
+    user_id = _user_id(message)
 
     if trigger is None:
         # Keep normal group chatter for future /ai requests, but stay silent.
         converted = _to_chat_message(message)
         if converted is not None:
             history.add(chat_id, converted)
+        return
+
+    # Authorization: only allowlisted users may trigger the AI. Unauthorized
+    # users are silently ignored; their chatter is still recorded above so
+    # authorized users' /ai requests can see the full conversation.
+    if not _is_authorized(user_id, settings.allowed_user_ids):
+        logger.debug("Denied unauthorized user %s in chat %s", user_id, chat_id)
         return
 
     # Reject early if this chat is already processing a request. This check is
@@ -269,7 +287,6 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         )
         return
 
-    user_id = _user_id(message)
     rejection = guard.try_begin(chat_id, user_id)
     if rejection is not None:
         notice = BUSY_NOTICE if rejection == "busy" else COOLDOWN_NOTICE

@@ -113,6 +113,23 @@ newest messages.
 - Rejected prompts are not added to chat context.
 - Set `REJECT_WHILE_BUSY=false` to queue prompts instead of rejecting them.
 
+## Authorization
+
+By default the bot **denies everyone**: nobody can use `/ai` or `/nc` until you
+list their Telegram user IDs in `ALLOWED_USER_IDS`. This stops strangers who
+find the bot from spending your AI tokens.
+
+- `ALLOWED_USER_IDS` is a comma/space-separated list of numeric Telegram user
+  IDs, e.g. `ALLOWED_USER_IDS=123456789,987654321`.
+- If the variable is unset or empty, **no one** is authorized (fail-closed).
+- Unauthorized `/ai`/`/nc` triggers are silently ignored. Their ordinary chat
+  messages are still recorded, so an authorized user's `/ai` can still see the
+  full group conversation as context.
+- The check is per user, not per chat, so the same allowlist covers both group
+  chats and direct messages with the bot.
+- To find a user's numeric ID, have them message [@userinfobot](https://t.me/userinfobot)
+  (it replies with their ID).
+
 ## Configuration
 
 All settings live in `.env` (see `.env.example` for comments).
@@ -136,6 +153,7 @@ All settings live in `.env` (see `.env.example` for comments).
 | `BUSY_NOTICE_COOLDOWN` | `15` | Seconds between busy notices per chat. |
 | `USER_COOLDOWN_SECONDS` | `5` | Per-user cooldown after a request finishes. |
 | `MAX_CONCURRENT_REQUESTS` | `4` | Max chats using the AI API at once. |
+| `ALLOWED_USER_IDS` | *(empty)* | Comma/space-separated user IDs allowed to use `/ai` and `/nc`. Empty denies everyone. |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
 
 ## Notes and limitations

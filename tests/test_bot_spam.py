@@ -73,11 +73,11 @@ class FakeMessage:
         )
 
 
-def make_context(ai, guard):
+def make_context(ai, guard, allowed_user_ids=frozenset({100})):
     return SimpleNamespace(
         application=SimpleNamespace(
             bot_data={
-                "settings": SimpleNamespace(),
+                "settings": SimpleNamespace(allowed_user_ids=allowed_user_ids),
                 "history": ChatHistory(50),
                 "ai": ai,
                 "chat_locks": {},
