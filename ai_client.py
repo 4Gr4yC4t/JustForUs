@@ -69,7 +69,7 @@ class AIClient:
         """Generate an answer.
 
         ``context=None`` means this is a no-context (``/nc``) request.
-        A string (possibly empty) means this is an ``/ai`` request.
+        A string (possibly empty) means this is a context-mode request.
         """
         if context is None:
             user_content = (
@@ -107,7 +107,7 @@ class AIClient:
         author: str,
         context: str,
     ) -> bool:
-        """Ask the model whether the gathered context is enough for /ai."""
+        """Ask the model whether the gathered context is enough for the context mode."""
         response = await self._chat(
             [
                 {

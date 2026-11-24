@@ -1,11 +1,16 @@
-"""A small Telegram bot with two group-friendly modes:
+"""A small Telegram bot with context-aware and no-context modes.
 
-``/ai <question>``
-    Collects earlier chat messages newest-first, asks the AI after each chunk
-    whether the context is already enough, stops as soon as it is, and answers.
+Context mode
+    Triggered by an ``@bot`` mention in groups, or by any message in a private
+    chat. The bot collects earlier chat messages newest-first, asks the AI
+    after each chunk whether the context is already enough, stops as soon as it
+    is, and answers.
 
 ``/nc <question>``
     Answers with no conversation context (no-context mode).
+
+``/reset``
+    Clears the chat's recorded history.
 
 Run with::
 
@@ -110,7 +115,7 @@ def _reply_chain(message: Message) -> list[ChatMessage]:
 
 
 # ---------------------------------------------------------------------------
-# /ai context gathering
+# Context gathering
 # ---------------------------------------------------------------------------
 
 
@@ -249,22 +254,31 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     chat_locks: dict[int, asyncio.Lock] = context.application.bot_data["chat_locks"]
     guard: SpamGuard = context.application.bot_data["spam_guard"]
 
-    trigger = parse_trigger(text, context.bot.username)
+    trigger = parse_trigger(text, context.bot.username, message.chat.type)
     author = _author_name(message)
     user_id = _user_id(message)
 
     if trigger is None:
-        # Keep normal group chatter for future /ai requests, but stay silent.
+        # Keep normal group chatter for future requests, but stay silent.
         converted = _to_chat_message(message)
         if converted is not None:
             history.add(chat_id, converted)
         return
 
-    # Authorization: only allowlisted users may trigger the AI. Unauthorized
+    # Authorization: only allowlisted users may trigger the bot. Unauthorized
     # users are silently ignored; their chatter is still recorded above so
-    # authorized users' /ai requests can see the full conversation.
+    # authorized users' requests can see the full conversation.
     if not _is_authorized(user_id, settings.allowed_user_ids):
         logger.debug("Denied unauthorized user %s in chat %s", user_id, chat_id)
+        return
+
+    # /reset clears the recorded history for this chat and needs no AI call.
+    if trigger.mode == "reset":
+        if message.chat.type not in settings.reset_chat_types:
+            await message.reply_text("⚠ /reset is not available in this chat.")
+            return
+        history.clear(chat_id)
+        await message.reply_text("🗑 History cleared.")
         return
 
     # Reject early if this chat is already processing a request. This check is
@@ -281,9 +295,10 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not prompt:
         await message.reply_text(
             "Usage:\n"
-            "/ai <question> - answer using recent chat context\n"
-            "/nc <question> - answer without any context\n\n"
-            "You can also reply to a message with /ai or /nc."
+            f"@{context.bot.username} <question> - answer using recent chat context\n"
+            "/nc <question> - answer without any context\n"
+            "/reset - clear this chat's history\n\n"
+            "In a private chat, just type your message."
         )
         return
 
@@ -295,7 +310,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
 
     try:
-        # Remember the user's request. The /ai context builder only looks at
+        # Remember the user's request. The context builder only looks at
         # messages older than this one.
         history.add(
             chat_id,
@@ -343,7 +358,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
             sent_messages = await _send_answer(context.bot, message, answer)
 
-            # Store our own answer so later /ai requests can see it too.
+            # Store our own answer so later requests can see it too.
             for sent in sent_messages:
                 converted = _to_chat_message(sent)
                 if converted is not None:

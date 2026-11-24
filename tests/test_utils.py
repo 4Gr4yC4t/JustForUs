@@ -9,51 +9,74 @@ from utils import format_transcript, parse_trigger, split_message
 
 
 class ParseTriggerTests(unittest.TestCase):
-    def test_ai_at_start(self):
-        trigger = parse_trigger("/ai what is this?", "MyBot")
-        self.assertIsNotNone(trigger)
-        assert trigger is not None
-        self.assertEqual(trigger.mode, "ai")
-        self.assertEqual(trigger.prompt, "what is this?")
-
     def test_nc_at_start(self):
         trigger = parse_trigger("/nc hello", "MyBot")
         assert trigger is not None
         self.assertEqual(trigger.mode, "nc")
         self.assertEqual(trigger.prompt, "hello")
 
-    def test_trigger_in_middle(self):
-        trigger = parse_trigger("hey /ai explain this", "MyBot")
+    def test_reset(self):
+        trigger = parse_trigger("/reset", "MyBot")
         assert trigger is not None
-        self.assertEqual(trigger.prompt, "explain this")
+        self.assertEqual(trigger.mode, "reset")
+        self.assertEqual(trigger.prompt, "")
 
-    def test_trigger_mention_is_case_insensitive(self):
-        trigger = parse_trigger("/ai@mybot hi", "MyBot")
+    def test_nc_mention_is_case_insensitive(self):
+        trigger = parse_trigger("/nc@mybot hi", "MyBot")
         assert trigger is not None
+        self.assertEqual(trigger.mode, "nc")
         self.assertEqual(trigger.prompt, "hi")
 
-    def test_other_bot_mention_is_skipped(self):
-        self.assertIsNone(parse_trigger("/ai@OtherBot hi", "MyBot"))
+    def test_other_bot_command_mention_is_skipped(self):
+        self.assertIsNone(parse_trigger("/nc@OtherBot hi", "MyBot"))
 
     def test_second_trigger_for_this_bot_is_used(self):
-        trigger = parse_trigger("/ai@OtherBot hi /ai@MyBot bye", "MyBot")
+        trigger = parse_trigger("/nc@OtherBot hi /nc@MyBot bye", "MyBot")
         assert trigger is not None
         self.assertEqual(trigger.prompt, "bye")
 
-    def test_no_trigger(self):
-        self.assertIsNone(parse_trigger("hello everyone", "MyBot"))
-
-    def test_slash_in_url_is_not_a_trigger(self):
-        self.assertIsNone(parse_trigger("https://example.com/ai/page", "MyBot"))
-
-    def test_prompt_before_trailing_trigger(self):
-        trigger = parse_trigger("what is this? /ai", "MyBot")
+    def test_mention_triggers_context_mode(self):
+        trigger = parse_trigger("@MyBot what is this?", "MyBot")
         assert trigger is not None
+        self.assertEqual(trigger.mode, "ai")
         self.assertEqual(trigger.prompt, "what is this?")
 
-    def test_ai_without_prompt(self):
-        trigger = parse_trigger("/ai", "MyBot")
+    def test_mention_anywhere_in_text(self):
+        trigger = parse_trigger("hey @MyBot explain this", "MyBot")
         assert trigger is not None
+        self.assertEqual(trigger.mode, "ai")
+        self.assertEqual(trigger.prompt, "hey explain this")
+
+    def test_mention_strips_trailing_punctuation(self):
+        trigger = parse_trigger("@MyBot, tell me more", "MyBot")
+        assert trigger is not None
+        self.assertEqual(trigger.prompt, "tell me more")
+
+    def test_other_bot_mention_is_not_a_trigger(self):
+        self.assertIsNone(parse_trigger("@OtherBot hi", "MyBot"))
+
+    def test_private_chat_triggers_on_any_message(self):
+        trigger = parse_trigger("hello there", "MyBot", chat_type="private")
+        assert trigger is not None
+        self.assertEqual(trigger.mode, "ai")
+        self.assertEqual(trigger.prompt, "hello there")
+
+    def test_group_chat_without_mention_is_silent(self):
+        self.assertIsNone(parse_trigger("hello everyone", "MyBot", chat_type="group"))
+
+    def test_slash_in_url_is_not_a_trigger(self):
+        self.assertIsNone(parse_trigger("https://example.com/nc/page", "MyBot"))
+
+    def test_prompt_before_trailing_trigger(self):
+        trigger = parse_trigger("what is this? /nc", "MyBot")
+        assert trigger is not None
+        self.assertEqual(trigger.mode, "nc")
+        self.assertEqual(trigger.prompt, "what is this?")
+
+    def test_nc_without_prompt(self):
+        trigger = parse_trigger("/nc", "MyBot")
+        assert trigger is not None
+        self.assertEqual(trigger.mode, "nc")
         self.assertEqual(trigger.prompt, "")
 
 

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import bot
-from history import ChatHistory
+from history import ChatHistory, ChatMessage
 from spam_guard import SpamGuard
 
 
@@ -34,11 +34,21 @@ class FakeBot:
 
 
 class FakeMessage:
-    def __init__(self, text, *, message_id=1, chat_id=1, user_id=100, is_bot=False):
+    def __init__(
+        self,
+        text,
+        *,
+        message_id=1,
+        chat_id=1,
+        user_id=100,
+        is_bot=False,
+        chat_type="group",
+    ):
         self.message_id = message_id
         self.text = text
         self.caption = None
         self.chat_id = chat_id
+        self.chat = SimpleNamespace(type=chat_type)
         self.from_user = SimpleNamespace(
             id=user_id, full_name="Alice", username="alice", is_bot=is_bot
         )
@@ -58,11 +68,19 @@ class FakeMessage:
         )
 
 
-def make_context(ai, allowed_user_ids):
+def make_context(ai, allowed_user_ids, reset_chat_types=frozenset({"private"})):
     return SimpleNamespace(
         application=SimpleNamespace(
             bot_data={
-                "settings": SimpleNamespace(allowed_user_ids=allowed_user_ids),
+                "settings": SimpleNamespace(
+                    allowed_user_ids=allowed_user_ids,
+                    reset_chat_types=reset_chat_types,
+                    context_check_with_ai=False,
+                    context_max_messages=60,
+                    context_chunk_size=5,
+                    context_max_check_rounds=10,
+                    context_max_chars=10_000,
+                ),
                 "history": ChatHistory(50),
                 "ai": ai,
                 "chat_locks": {},
@@ -123,6 +141,67 @@ class AuthorizationIntegrationTests(unittest.TestCase):
         run_message(context, message)
         history = context.application.bot_data["history"]
         self.assertEqual(len(history.before(1, 2)), 1)
+
+    def test_private_chat_plain_message_triggers_ai(self):
+        ai = FakeAI()
+        context = make_context(ai, frozenset({100}))
+        message = FakeMessage("just type a message", chat_type="private")
+        run_message(context, message)
+        self.assertEqual(ai.calls, 1)
+        self.assertIn("fake answer", message.replies)
+
+    def test_reset_clears_history(self):
+        ai = FakeAI()
+        context = make_context(ai, frozenset({100}))
+        history = context.application.bot_data["history"]
+        history.add(1, ChatMessage(1, "Alice", "old message"))
+
+        message = FakeMessage("/reset", message_id=10, chat_type="private")
+        run_message(context, message)
+
+        self.assertEqual(ai.calls, 0)
+        self.assertEqual(history.before(1, 11), [])
+        self.assertTrue(any("History cleared" in reply for reply in message.replies))
+
+    def test_reset_requires_authorization(self):
+        ai = FakeAI()
+        context = make_context(ai, frozenset({100}))
+        history = context.application.bot_data["history"]
+        history.add(1, ChatMessage(1, "Alice", "old message"))
+
+        message = FakeMessage("/reset", message_id=10, user_id=200, chat_type="private")
+        run_message(context, message)
+
+        self.assertEqual(message.replies, [])
+        self.assertEqual(len(history.before(1, 11)), 1)
+
+    def test_reset_denied_in_group(self):
+        ai = FakeAI()
+        context = make_context(ai, frozenset({100}))
+        history = context.application.bot_data["history"]
+        history.add(1, ChatMessage(1, "Alice", "old message"))
+
+        message = FakeMessage("/reset", message_id=10, chat_type="group")
+        run_message(context, message)
+
+        self.assertEqual(ai.calls, 0)
+        self.assertEqual(len(history.before(1, 11)), 1)
+        self.assertTrue(any("not available" in reply for reply in message.replies))
+
+    def test_reset_allowed_in_group_when_configured(self):
+        ai = FakeAI()
+        context = make_context(
+            ai, frozenset({100}), reset_chat_types=frozenset({"private", "group"})
+        )
+        history = context.application.bot_data["history"]
+        history.add(1, ChatMessage(1, "Alice", "old message"))
+
+        message = FakeMessage("/reset", message_id=10, chat_type="group")
+        run_message(context, message)
+
+        self.assertEqual(ai.calls, 0)
+        self.assertEqual(history.before(1, 11), [])
+        self.assertTrue(any("History cleared" in reply for reply in message.replies))
 
 
 if __name__ == "__main__":

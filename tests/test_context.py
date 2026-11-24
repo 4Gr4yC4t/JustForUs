@@ -56,7 +56,7 @@ class ContextBuilderTests(unittest.TestCase):
             history.add(1, ChatMessage(index, "Alice", f"msg {index}"))
 
         ai = FakeAI("msg 21")
-        trigger = fake_message(31, "/ai question")
+        trigger = fake_message(31, "@TestBot question")
         context = asyncio.run(
             bot._build_context(
                 chat_id=1,
@@ -80,7 +80,7 @@ class ContextBuilderTests(unittest.TestCase):
         history.add(1, ChatMessage(1, "Alice", "unrelated old message"))
 
         replied = fake_message(2, "the message being replied to")
-        trigger = fake_message(3, "/ai question", reply_to=replied)
+        trigger = fake_message(3, "@TestBot question", reply_to=replied)
         ai = FakeAI("the message being replied to")
 
         context = asyncio.run(
@@ -103,7 +103,7 @@ class ContextBuilderTests(unittest.TestCase):
         for index in range(1, 11):
             history.add(1, ChatMessage(index, "Alice", f"msg {index}"))
 
-        trigger = fake_message(11, "/ai question")
+        trigger = fake_message(11, "@TestBot question")
         ai = FakeAI("never")
 
         context = asyncio.run(

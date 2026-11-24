@@ -70,6 +70,18 @@ def _int_set_env(name: str) -> frozenset[int]:
     return frozenset(values)
 
 
+def _str_set_env(name: str, default: frozenset[str]) -> frozenset[str]:
+    """Parse a comma/space-separated list of strings into a lowercased set.
+
+    Unset or empty returns *default*. Values are lowercased so chat types such
+    as "Private" and "private" compare equal.
+    """
+    raw = _env(name)
+    if not raw:
+        return default
+    return frozenset(part.lower() for part in raw.replace(",", " ").split())
+
+
 @dataclass(frozen=True)
 class Settings:
     telegram_bot_token: str
@@ -90,6 +102,7 @@ class Settings:
     user_cooldown_seconds: float
     max_concurrent_requests: int
     allowed_user_ids: frozenset[int]
+    reset_chat_types: frozenset[str]
     log_level: str
 
     @classmethod
@@ -134,5 +147,6 @@ class Settings:
             user_cooldown_seconds=max(0.0, _float_env("USER_COOLDOWN_SECONDS", 5.0)),
             max_concurrent_requests=_int_env("MAX_CONCURRENT_REQUESTS", 4),
             allowed_user_ids=_int_set_env("ALLOWED_USER_IDS"),
+            reset_chat_types=_str_set_env("RESET_CHAT_TYPES", frozenset({"private"})),
             log_level=_env("LOG_LEVEL", "INFO").upper(),
         )

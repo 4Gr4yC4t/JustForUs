@@ -1,7 +1,7 @@
 """In-memory per-chat message history.
 
 The Telegram Bot API does not expose chat history, so the bot records the
-messages it receives and uses that buffer as context for ``/ai``.
+messages it receives and uses that buffer as context for the context mode.
 
 History is intentionally kept in memory: restarting the bot clears it.
 """

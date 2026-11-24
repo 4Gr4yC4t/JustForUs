@@ -46,11 +46,13 @@ class FakeMessage:
         user_id: int = 100,
         is_bot: bool = False,
         reply_to_message=None,
+        chat_type: str = "group",
     ):
         self.message_id = message_id
         self.text = text
         self.caption = None
         self.chat_id = chat_id
+        self.chat = SimpleNamespace(type=chat_type)
         self.from_user = SimpleNamespace(
             id=user_id,
             full_name="Alice",

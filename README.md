@@ -1,14 +1,16 @@
 # Telegram AI Bot
 
-A small Telegram bot for group chats with two explicit modes:
+A small Telegram bot with context-aware and no-context modes:
 
-| Command | Behaviour |
+| Trigger | Behaviour |
 | --- | --- |
-| `/ai <question>` | Looks backwards through recent chat messages, checks after each chunk whether the collected context is already enough, stops checking as soon as it is, then answers. |
+| `@YourBot <question>` (in a group) | Looks backwards through recent chat messages, checks after each chunk whether the collected context is already enough, stops checking as soon as it is, then answers. |
+| Any message (in a private chat) | Same context-aware behaviour as the group mention. |
 | `/nc <question>` | No-context mode: answers only the current prompt, ignoring all previous messages. |
+| `/reset` | Clears the chat's recorded history (private chats only by default). |
 
-The bot stays silent for every other message (it only records them so `/ai` has
-something to work with).
+In groups the bot stays silent for every other message (it only records them so
+the context mode has something to work with).
 
 ## Quick start
 
@@ -57,34 +59,32 @@ AI_API_KEY=ollama
 AI_MODEL=llama3.2
 ```
 
-## Using it in a group
+## Using it
 
-1. Add the bot to the group.
-2. **Disable group privacy** if you want `/ai` to see normal chat messages:
-   BotFather → `/mybots` → your bot → **Bot Settings** → **Group Privacy** →
-   **Turn off**. Without this, Telegram only delivers commands and replies to
-   the bot, so the context buffer will be nearly empty.
-3. Trigger it explicitly:
+In a **group**, mention the bot to trigger the context mode. Keep **Group
+Privacy** ON so Telegram only delivers commands, replies, and messages that
+mention the bot — plain group chatter stays private and does not reach the bot.
 
 ```text
-/ai@YourBot What did we decide about the release date?
+@YourBot What did we decide about the release date?
 /nc@YourBot Write a short poem about coffee.
 ```
 
-In a group with several bots, use the `@YourBot` suffix. With a single bot,
-plain `/ai` and `/nc` are enough.
+In a **private chat**, just type your message — every message is answered with
+context, no mention needed. Use `/nc` when you want an answer without context
+and `/reset` to clear the conversation history.
 
-You can also reply to a message and use the command:
+You can also reply to a message and use a command or mention:
 
 ```text
-(reply to a message) /ai Summarise this in one sentence
-(reply to a message) /ai
+(reply to a message) @YourBot Summarise this in one sentence
+(reply to a message) /nc
 ```
 
-A `/ai` reply starts with the replied message's thread, then expands backwards
+A context reply starts with the replied message's thread, then expands backwards
 through the chat history if the model says more context is needed.
 
-## How `/ai` decides how much context is enough
+## How the context mode decides how much context is enough
 
 1. If the trigger is a reply, the reply chain is included first.
 2. The bot adds previous messages in chunks, newest first.
@@ -100,7 +100,7 @@ newest messages.
 
 ## Spam protection
 
-- While a chat is processing a request, new `/ai` and `/nc` prompts are
+- While a chat is processing a request, new context-mode and `/nc` prompts are
   **rejected immediately**. They are not queued and never reach the AI.
 - The first rejected prompt in a chat gets a short "still working" notice.
   Further rejections during the same `BUSY_NOTICE_COOLDOWN` window are ignored
@@ -115,16 +115,16 @@ newest messages.
 
 ## Authorization
 
-By default the bot **denies everyone**: nobody can use `/ai` or `/nc` until you
-list their Telegram user IDs in `ALLOWED_USER_IDS`. This stops strangers who
-find the bot from spending your AI tokens.
+By default the bot **denies everyone**: nobody can use the context mode or `/nc`
+until you list their Telegram user IDs in `ALLOWED_USER_IDS`. This stops
+strangers who find the bot from spending your AI tokens.
 
 - `ALLOWED_USER_IDS` is a comma/space-separated list of numeric Telegram user
   IDs, e.g. `ALLOWED_USER_IDS=123456789,987654321`.
 - If the variable is unset or empty, **no one** is authorized (fail-closed).
-- Unauthorized `/ai`/`/nc` triggers are silently ignored. Their ordinary chat
-  messages are still recorded, so an authorized user's `/ai` can still see the
-  full group conversation as context.
+- Unauthorized triggers are silently ignored. Their ordinary chat messages are
+  still recorded, so an authorized user's context mode can still see the full
+  group conversation as context.
 - The check is per user, not per chat, so the same allowlist covers both group
   chats and direct messages with the bot.
 - To find a user's numeric ID, have them message [@userinfobot](https://t.me/userinfobot)
@@ -144,16 +144,17 @@ All settings live in `.env` (see `.env.example` for comments).
 | `AI_MAX_TOKENS` | `1024` | Max tokens per answer. |
 | `AI_TEMPERATURE` | `0.7` | Sampling temperature. |
 | `CONTEXT_CHECK_WITH_AI` | `true` | Ask the model whether context is sufficient. |
-| `CONTEXT_MAX_MESSAGES` | `60` | Max previous messages considered by `/ai`. |
+| `CONTEXT_MAX_MESSAGES` | `60` | Max previous messages considered by the context mode. |
 | `CONTEXT_CHUNK_SIZE` | `12` | Messages added per sufficiency check. |
 | `CONTEXT_MAX_CHECK_ROUNDS` | `6` | Max sufficiency checks per request. |
 | `CONTEXT_MAX_CHARS` | `12000` | Character budget for context. |
 | `HISTORY_MAX_MESSAGES` | `300` | Messages kept in memory per chat. |
+| `RESET_CHAT_TYPES` | `private` | Comma/space-separated chat types (`private`, `group`, `supergroup`, `channel`) where `/reset` is allowed. |
 | `REJECT_WHILE_BUSY` | `true` | Reject new prompts while a chat is busy. |
 | `BUSY_NOTICE_COOLDOWN` | `15` | Seconds between busy notices per chat. |
 | `USER_COOLDOWN_SECONDS` | `5` | Per-user cooldown after a request finishes. |
 | `MAX_CONCURRENT_REQUESTS` | `4` | Max chats using the AI API at once. |
-| `ALLOWED_USER_IDS` | *(empty)* | Comma/space-separated user IDs allowed to use `/ai` and `/nc`. Empty denies everyone. |
+| `ALLOWED_USER_IDS` | *(empty)* | Comma/space-separated user IDs allowed to use the bot. Empty denies everyone. |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
 
 ## Notes and limitations
@@ -162,7 +163,7 @@ All settings live in `.env` (see `.env.example` for comments).
   dependency-free from a database; add SQLite/Redis if you need persistence.
 - The bot can only use messages Telegram actually delivers to it. Group privacy
   mode and the bot being offline limit that history.
-- `/ai` makes at least one extra AI call for the sufficiency check. On long
+- The context mode makes at least one extra AI call for the sufficiency check. On long
   histories that can be a few calls per request; tune the limits or disable the
   check to reduce cost.
 - Answers are plain text and split automatically at Telegram's 4096-character

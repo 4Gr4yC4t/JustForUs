@@ -8,12 +8,15 @@ from dataclasses import dataclass
 
 from history import ChatMessage
 
-# Matches "/ai" or "/nc" at the start of the message or after whitespace.
+# Matches "/nc" or "/reset" at the start of the message or after whitespace.
 # The optional "@BotName" suffix is supported for groups with several bots.
-TRIGGER_RE = re.compile(
-    r"(?:^|\s)/(ai|nc)(?:@([A-Za-z0-9_]+))?(?=\s|$)",
+COMMAND_RE = re.compile(
+    r"(?:^|\s)/(nc|reset)(?:@([A-Za-z0-9_]+))?(?=\s|$)",
     re.IGNORECASE,
 )
+
+# Matches an "@username" mention anywhere in the message.
+MENTION_RE = re.compile(r"@([A-Za-z0-9_]+)")
 
 TELEGRAM_MESSAGE_LIMIT = 4096
 MAX_SINGLE_MESSAGE_CHARS = 4000
@@ -21,29 +24,54 @@ MAX_SINGLE_MESSAGE_CHARS = 4000
 
 @dataclass(frozen=True)
 class Trigger:
-    mode: str  # "ai" or "nc"
+    mode: str  # "ai", "nc" or "reset"
     prompt: str
-    mentioned_bot: str | None
 
 
-def parse_trigger(text: str, bot_username: str | None = None) -> Trigger | None:
-    """Find the first usable ``/ai`` or ``/nc`` trigger in *text*.
+def _strip_mention(text: str, bot_username: str | None) -> str:
+    """Remove ``@botusername`` (and a trailing punctuation mark) from *text*."""
+    if not bot_username:
+        return text.strip()
+    pattern = re.compile(r"@" + re.escape(bot_username) + r"[,:!?]?", re.IGNORECASE)
+    return re.sub(r"\s{2,}", " ", pattern.sub(" ", text)).strip()
 
-    If the trigger mentions a different bot (``/ai@OtherBot``), that trigger is
-    skipped so multiple bots can share a group.
+
+def parse_trigger(
+    text: str,
+    bot_username: str | None = None,
+    chat_type: str | None = None,
+) -> Trigger | None:
+    """Find the first usable trigger in *text*.
+
+    ``/nc`` and ``/reset`` are matched first. An ``@botusername`` mention is the
+    context-mode trigger in groups. In a private chat, any non-command message
+    is a context-mode trigger.
+
+    A command that mentions a different bot (``/nc@OtherBot``) is skipped so
+    multiple bots can share a group.
     """
-    for match in TRIGGER_RE.finditer(text):
+    for match in COMMAND_RE.finditer(text):
         mention = match.group(2)
         if mention and bot_username and mention.lower() != bot_username.lower():
             continue
 
         mode = match.group(1).lower()
+        if mode == "reset":
+            return Trigger(mode=mode, prompt="")
+
         after = text[match.end() :].strip()
         before = text[: match.start()].strip()
         # Normally the prompt follows the command. If the command is at the
-        # end ("what is this /ai"), fall back to the text before it.
+        # end ("what is this /nc"), fall back to the text before it.
         prompt = after or before
-        return Trigger(mode=mode, prompt=prompt, mentioned_bot=mention)
+        return Trigger(mode=mode, prompt=prompt)
+
+    for match in MENTION_RE.finditer(text):
+        if bot_username and match.group(1).lower() == bot_username.lower():
+            return Trigger(mode="ai", prompt=_strip_mention(text, bot_username))
+
+    if chat_type == "private":
+        return Trigger(mode="ai", prompt=text.strip())
 
     return None
 

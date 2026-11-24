@@ -4,16 +4,17 @@ Guidance for AI agents working in this repository.
 
 ## What this project is
 
-A small, dependency-light Telegram **group chat bot** that answers two explicit
-commands:
+A small, dependency-light Telegram bot that answers in two modes (context-aware
+and no-context) plus a `/reset` command:
 
-| Command | Behaviour |
+| Trigger | Behaviour |
 | --- | --- |
-| `/ai <question>` | Gathers recent chat context (newest first), asks the AI after each chunk whether the context is sufficient, stops at the first `SUFFICIENT`, then answers. |
+| `@bot <question>` (groups) / any message (private) | Gathers recent chat context (newest first), asks the AI after each chunk whether the context is sufficient, stops at the first `SUFFICIENT`, then answers. |
 | `/nc <question>` | No-context mode: answers only the current prompt. |
+| `/reset` | Clears the chat's recorded history (allowed chat types via `RESET_CHAT_TYPES`). |
 
-The bot stays silent for every other message; it only records them so `/ai`
-has something to work with.
+In groups the bot stays silent for every other message; it only records them so
+the context mode has something to work with.
 
 - **Python 3.10+** (Docker image uses 3.12).
 - Single async process, **all state in memory** (restart clears history).
@@ -38,7 +39,7 @@ docker run --rm --env-file .env telegram-ai-bot
 
 | File | Responsibility |
 | --- | --- |
-| `bot.py` | Entry point, update handler, `/ai` context gathering, answer sending. |
+| `bot.py` | Entry point, update handler, context gathering, answer sending. |
 | `config.py` | `Settings` frozen dataclass, loaded from `.env` via `Settings.from_env()`. |
 | `ai_client.py` | `AIClient` wrapper over `openai.AsyncOpenAI`; raises `AIError`. |
 | `history.py` | `ChatHistory` in-memory per-chat ring buffer; `ChatMessage` dataclass. |
@@ -49,14 +50,16 @@ docker run --rm --env-file .env telegram-ai-bot
 ## Request flow
 
 1. `on_message` (in `bot.py`) ignores edited messages and bot-authored messages.
-2. `parse_trigger` finds the first `/ai` or `/nc` (skipping `/ai@OtherBot`).
-3. Non-trigger text is recorded into `ChatHistory` and ignored.
+2. `parse_trigger` finds the first `/nc` or `/reset` command, then an `@bot`
+   mention, and finally (in a private chat) treats any message as a trigger.
+3. Non-trigger text (groups) is recorded into `ChatHistory` and ignored.
 4. `SpamGuard.try_begin` atomically reserves the request or returns a
    `"busy"` / `"cooldown"` rejection. Rejections send at most one notice per
    cooldown window.
 5. Accepted request: recorded to history, then run under a per-chat
-   `asyncio.Lock`. For `/ai`, `_build_context` walks history newest-first,
-   checking sufficiency after each chunk; for `/nc`, no context is gathered.
+   `asyncio.Lock`. For the context mode, `_build_context` walks history
+   newest-first, checking sufficiency after each chunk; for `/nc`, no context
+   is gathered.
 6. `AIClient.answer` generates the reply; the answer is stored back into history.
 
 Shared singletons (`settings`, `history`, `ai`, `chat_locks`, `spam_guard`) live
@@ -98,7 +101,7 @@ implemented in `config.py` (with typed helpers `_env`, `_int_env`, `_float_env`,
   out of scope unless the user asks for it.
 - The bot can only use messages Telegram actually delivers to it (group privacy
   mode limits this).
-- `/ai` makes at least one extra AI call for the sufficiency check.
+- The context mode makes at least one extra AI call for the sufficiency check.
 - **`README.md` references `.env.example`, but that file does not exist in the
   repo**, and `.gitignore` ignores `.env.*`, which would also ignore it. If you
   touch config or the README, either create a committed `.env.example` (and
