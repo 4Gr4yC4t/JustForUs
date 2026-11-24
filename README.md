@@ -115,7 +115,7 @@ newest messages.
 
 ## Authorization
 
-By default the bot **denies everyone**: nobody can use the context mode or `/nc`
+By default the bot **denies everyone**: nobody can use it
 until you list their Telegram user IDs in `ALLOWED_USER_IDS`. This stops
 strangers who find the bot from spending your AI tokens.
 
