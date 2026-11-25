@@ -1,12 +1,14 @@
 import asyncio
 import os
 import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import bot
+from access import AllowlistStore
 from history import ChatHistory, ChatMessage
 from spam_guard import SpamGuard
 
@@ -68,12 +70,25 @@ class FakeMessage:
         )
 
 
-def make_context(ai, allowed_user_ids, reset_chat_types=frozenset({"private"})):
+def make_context(
+    ai,
+    allowed_user_ids,
+    reset_chat_types=frozenset({"private"}),
+    *,
+    allowed_chat_ids=frozenset(),
+    owner_user_id=None,
+    require_user_and_chat=False,
+):
+    store = AllowlistStore(os.path.join(tempfile.mkdtemp(), "allowlist.json"))
+    store.load(seed_users=allowed_user_ids, seed_chats=allowed_chat_ids)
     return SimpleNamespace(
         application=SimpleNamespace(
             bot_data={
                 "settings": SimpleNamespace(
                     allowed_user_ids=allowed_user_ids,
+                    allowed_chat_ids=allowed_chat_ids,
+                    owner_user_id=owner_user_id,
+                    require_user_and_chat=require_user_and_chat,
                     reset_chat_types=reset_chat_types,
                     context_check_with_ai=False,
                     context_max_messages=60,
@@ -85,6 +100,7 @@ def make_context(ai, allowed_user_ids, reset_chat_types=frozenset({"private"})):
                 "ai": ai,
                 "chat_locks": {},
                 "spam_guard": SpamGuard(),
+                "allowlist": store,
             }
         ),
         bot=FakeBot(),
@@ -94,20 +110,6 @@ def make_context(ai, allowed_user_ids, reset_chat_types=frozenset({"private"})):
 def run_message(context, message):
     update = SimpleNamespace(edited_message=None, effective_message=message)
     asyncio.run(bot.on_message(update, context))
-
-
-class AuthorizationUnitTests(unittest.TestCase):
-    def test_allowed_user_passes(self):
-        self.assertTrue(bot._is_authorized(100, frozenset({100})))
-
-    def test_other_user_denied(self):
-        self.assertFalse(bot._is_authorized(200, frozenset({100})))
-
-    def test_none_user_denied(self):
-        self.assertFalse(bot._is_authorized(None, frozenset({100})))
-
-    def test_empty_allowlist_denies_everyone(self):
-        self.assertFalse(bot._is_authorized(100, frozenset()))
 
 
 class AuthorizationIntegrationTests(unittest.TestCase):
@@ -133,6 +135,32 @@ class AuthorizationIntegrationTests(unittest.TestCase):
         run_message(context, message)
         self.assertEqual(ai.calls, 0)
         self.assertEqual(message.replies, [])
+
+    def test_chat_allowlist_allows_user(self):
+        ai = FakeAI()
+        context = make_context(ai, frozenset(), allowed_chat_ids=frozenset({1}))
+        message = FakeMessage("/nc hello", user_id=200, chat_id=1)
+        run_message(context, message)
+        self.assertEqual(ai.calls, 1)
+
+    def test_require_user_and_chat_denies_chat_only(self):
+        ai = FakeAI()
+        context = make_context(
+            ai,
+            frozenset(),
+            allowed_chat_ids=frozenset({1}),
+            require_user_and_chat=True,
+        )
+        message = FakeMessage("/nc hello", user_id=200, chat_id=1)
+        run_message(context, message)
+        self.assertEqual(ai.calls, 0)
+
+    def test_owner_bypasses_empty_allowlist(self):
+        ai = FakeAI()
+        context = make_context(ai, frozenset(), owner_user_id=100)
+        message = FakeMessage("/nc hello", user_id=100)
+        run_message(context, message)
+        self.assertEqual(ai.calls, 1)
 
     def test_unauthorized_chatter_still_recorded(self):
         ai = FakeAI()
@@ -202,6 +230,34 @@ class AuthorizationIntegrationTests(unittest.TestCase):
         self.assertEqual(ai.calls, 0)
         self.assertEqual(history.before(1, 11), [])
         self.assertTrue(any("History cleared" in reply for reply in message.replies))
+
+
+class AdminCommandTests(unittest.TestCase):
+    def test_owner_can_list(self):
+        ai = FakeAI()
+        context = make_context(ai, frozenset({100}), owner_user_id=100)
+        message = FakeMessage("/list", user_id=100, chat_type="private")
+        run_message(context, message)
+        self.assertTrue(any("Allowlist" in reply for reply in message.replies))
+
+    def test_non_owner_cannot_list(self):
+        ai = FakeAI()
+        context = make_context(ai, frozenset({100}), owner_user_id=100)
+        message = FakeMessage("/list", user_id=200, chat_type="private")
+        run_message(context, message)
+        self.assertEqual(message.replies, [])
+
+    def test_owner_deny_revokes(self):
+        ai = FakeAI()
+        context = make_context(ai, frozenset({100, 200}), owner_user_id=100)
+        message = FakeMessage("/deny 200", user_id=100, chat_type="private")
+        run_message(context, message)
+        self.assertTrue(any("Denied user 200" in reply for reply in message.replies))
+
+        # The revoked user can no longer use the bot.
+        revoked = FakeMessage("/nc hello", user_id=200, chat_type="private")
+        run_message(context, revoked)
+        self.assertEqual(ai.calls, 0)
 
 
 if __name__ == "__main__":

@@ -41,6 +41,7 @@ docker run --rm --env-file .env telegram-ai-bot
 | --- | --- |
 | `bot.py` | Entry point, update handler, context gathering, answer sending. |
 | `config.py` | `Settings` frozen dataclass, loaded from `.env` via `Settings.from_env()`. |
+| `access.py` | TS-01: `AllowlistStore`, `authorize()` policy, owner admin command parsing. |
 | `ai_client.py` | `AIClient` wrapper over `openai.AsyncOpenAI`; raises `AIError`. |
 | `history.py` | `ChatHistory` in-memory per-chat ring buffer; `ChatMessage` dataclass. |
 | `spam_guard.py` | `SpamGuard`: busy gating, per-user cooldown, global semaphore. |
@@ -83,7 +84,7 @@ implemented in `config.py` (with typed helpers `_env`, `_int_env`, `_float_env`,
 
 1. Add a field to the `Settings` dataclass.
 2. Populate it in `Settings.from_env()`.
-3. Document it in the README configuration table.
+3. Document it in the README configuration table and in `.env.example`.
 
 ## Code conventions
 
@@ -98,12 +99,14 @@ implemented in `config.py` (with typed helpers `_env`, `_int_env`, `_float_env`,
 ## Gotchas
 
 - History is in memory only; there is no database. Persistence is explicitly
-  out of scope unless the user asks for it.
+  out of scope unless the user asks for it. **Exception (TS-01):** the
+  allowlist persists in `allowlist.json` (runtime-editable, gitignored); this
+  is the one piece of durable state, added because revocation and runtime
+  updates need to survive restarts.
 - The bot can only use messages Telegram actually delivers to it (group privacy
   mode limits this).
 - The context mode makes at least one extra AI call for the sufficiency check.
-- **`README.md` references `.env.example`, but that file does not exist in the
-  repo**, and `.gitignore` ignores `.env.*`, which would also ignore it. If you
-  touch config or the README, either create a committed `.env.example` (and
-  adjust `.gitignore` so `*.example` is not ignored) or fix the references.
+- `.env.example` is committed and explicitly un-ignored via `!.env.example` in
+  `.gitignore`; keep it in sync with `config.py` whenever a setting is added or
+  changed.
 - Keep `.env` out of the repo; it contains secrets.

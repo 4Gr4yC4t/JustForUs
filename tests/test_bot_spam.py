@@ -1,6 +1,7 @@
 import asyncio
 import os
 import sys
+import tempfile
 import time
 import unittest
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import bot
+from access import AllowlistStore
 from history import ChatHistory
 from spam_guard import SpamGuard
 
@@ -76,14 +78,28 @@ class FakeMessage:
 
 
 def make_context(ai, guard, allowed_user_ids=frozenset({100})):
+    store = AllowlistStore(os.path.join(tempfile.mkdtemp(), "allowlist.json"))
+    store.load(seed_users=allowed_user_ids)
     return SimpleNamespace(
         application=SimpleNamespace(
             bot_data={
-                "settings": SimpleNamespace(allowed_user_ids=allowed_user_ids),
+                "settings": SimpleNamespace(
+                    allowed_user_ids=allowed_user_ids,
+                    allowed_chat_ids=frozenset(),
+                    owner_user_id=None,
+                    require_user_and_chat=False,
+                    reset_chat_types=frozenset({"private"}),
+                    context_check_with_ai=False,
+                    context_max_messages=60,
+                    context_chunk_size=5,
+                    context_max_check_rounds=10,
+                    context_max_chars=10_000,
+                ),
                 "history": ChatHistory(50),
                 "ai": ai,
                 "chat_locks": {},
                 "spam_guard": guard,
+                "allowlist": store,
             }
         ),
         bot=FakeBot(),

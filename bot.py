@@ -34,6 +34,13 @@ from telegram.ext import (
     filters,
 )
 
+from access import (
+    AllowlistStore,
+    AllowlistStoreError,
+    AdminCommand,
+    authorize,
+    parse_admin_command,
+)
 from ai_client import AIClient, AIError
 from config import Settings
 from history import ChatHistory, ChatMessage
@@ -76,14 +83,94 @@ def _user_id(message: Message) -> int | None:
     return None
 
 
-def _is_authorized(user_id: int | None, allowed: frozenset[int]) -> bool:
-    """Return True only for users on the allowlist.
+# ---------------------------------------------------------------------------
+# Owner admin commands
+# ---------------------------------------------------------------------------
 
-    An empty allowlist denies everyone (fail-closed). ``user_id`` may be None
-    for anonymous senders (e.g. a group admin posting as the channel); those
-    cannot be matched and are denied.
+
+def _resolve_admin_target(message: Message, cmd: AdminCommand) -> int | None:
+    """Return the numeric target of an admin command.
+
+    The command may carry an explicit ID, or (for ``allow``/``deny``) a reply
+    whose author's ID is used.
     """
-    return user_id is not None and user_id in allowed
+    if cmd.target_id is not None:
+        return cmd.target_id
+    reply = message.reply_to_message
+    if reply is not None and reply.from_user is not None:
+        return reply.from_user.id
+    return None
+
+
+async def _handle_admin_command(
+    message: Message,
+    cmd: AdminCommand,
+    store: AllowlistStore,
+    owner_id: int | None,
+) -> None:
+    """Execute an owner-only admin command, silently ignoring non-owners."""
+    decision = authorize(
+        user_id=_user_id(message),
+        chat_id=message.chat_id,
+        chat_type=message.chat.type,
+        operation="admin",
+        owner_id=owner_id,
+        store=store,
+    )
+    if not decision.allowed:
+        logger.debug("Denied admin command %s (reason=%s)", cmd.action, decision.reason)
+        return
+
+    actor = _user_id(message)
+
+    if cmd.action == "list":
+        users = sorted(store.users)
+        chats = sorted(store.chats)
+        await message.reply_text(
+            "✅ Allowlist\n"
+            f"Users ({len(users)}): {', '.join(map(str, users)) or '—'}\n"
+            f"Chats ({len(chats)}): {', '.join(map(str, chats)) or '—'}"
+        )
+        logger.info("audit list by=%s", actor)
+        return
+
+    if cmd.action == "reload":
+        store.reload()
+        await message.reply_text(
+            "🔄 Allowlist reloaded." if store.available else "⚠ Reload failed; failing closed."
+        )
+        logger.info("audit reload by=%s available=%s", actor, store.available)
+        return
+
+    target = _resolve_admin_target(message, cmd)
+    if target is None:
+        await message.reply_text(
+            "Usage:\n"
+            "/allow <user_id>  or  reply to a message and /allow\n"
+            "/deny <user_id>   or  reply to a message and /deny\n"
+            "/allowchat <chat_id>\n"
+            "/denychat <chat_id>\n"
+            "/list\n"
+            "/reload"
+        )
+        return
+
+    if cmd.action == "allow_user":
+        store.add_user(target)
+        await message.reply_text(f"✅ Allowed user {target}.")
+        logger.info("audit allow_user id=%s by=%s", target, actor)
+    elif cmd.action == "deny_user":
+        store.remove_user(target)
+        await message.reply_text(f"🚫 Denied user {target}.")
+        logger.info("audit deny_user id=%s by=%s", target, actor)
+    elif cmd.action == "allow_chat":
+        store.add_chat(target)
+        await message.reply_text(f"✅ Allowed chat {target}.")
+        logger.info("audit allow_chat id=%s by=%s", target, actor)
+    elif cmd.action == "deny_chat":
+        store.remove_chat(target)
+        await message.reply_text(f"🚫 Denied chat {target}.")
+        logger.info("audit deny_chat id=%s by=%s", target, actor)
 
 
 def _to_chat_message(message: Message) -> ChatMessage | None:
@@ -253,10 +340,19 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     ai: AIClient = context.application.bot_data["ai"]
     chat_locks: dict[int, asyncio.Lock] = context.application.bot_data["chat_locks"]
     guard: SpamGuard = context.application.bot_data["spam_guard"]
+    store: AllowlistStore = context.application.bot_data["allowlist"]
+
+    user_id = _user_id(message)
+
+    # Owner-only admin commands are handled before anything else and are never
+    # recorded as chatter.
+    admin_cmd = parse_admin_command(text, context.bot.username)
+    if admin_cmd is not None:
+        await _handle_admin_command(message, admin_cmd, store, settings.owner_user_id)
+        return
 
     trigger = parse_trigger(text, context.bot.username, message.chat.type)
     author = _author_name(message)
-    user_id = _user_id(message)
 
     if trigger is None:
         # Keep normal group chatter for future requests, but stay silent.
@@ -265,11 +361,21 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             history.add(chat_id, converted)
         return
 
-    # Authorization: only allowlisted users may trigger the bot. Unauthorized
-    # users are silently ignored; their chatter is still recorded above so
-    # authorized users' requests can see the full conversation.
-    if not _is_authorized(user_id, settings.allowed_user_ids):
-        logger.debug("Denied unauthorized user %s in chat %s", user_id, chat_id)
+    # Authorization: only allowlisted users/chats (or the owner) may trigger
+    # the bot. Unauthorized triggers are silently ignored; their chatter is
+    # still recorded above so authorized users' requests can see the full
+    # conversation.
+    decision = authorize(
+        user_id=user_id,
+        chat_id=chat_id,
+        chat_type=message.chat.type,
+        operation="invoke_model",
+        owner_id=settings.owner_user_id,
+        store=store,
+        require_user_and_chat=settings.require_user_and_chat,
+    )
+    if not decision.allowed:
+        logger.debug("Denied %s in chat %s (reason=%s)", user_id, chat_id, decision.reason)
         return
 
     # /reset clears the recorded history for this chat and needs no AI call.
@@ -406,6 +512,30 @@ def main() -> None:
         user_cooldown_seconds=settings.user_cooldown_seconds,
         max_concurrent_requests=settings.max_concurrent_requests,
     )
+
+    store = AllowlistStore(settings.allowlist_file)
+    try:
+        store.load(
+            seed_users=settings.allowed_user_ids,
+            seed_chats=settings.allowed_chat_ids,
+        )
+    except AllowlistStoreError:
+        logger.critical(
+            "Allowlist store could not be loaded; failing closed "
+            "(denying all non-owners). Fix %s and send /reload.",
+            settings.allowlist_file,
+        )
+    application.bot_data["allowlist"] = store
+
+    async def _reload_allowlist(context: ContextTypes.DEFAULT_TYPE) -> None:
+        store.reload()
+
+    if settings.allowlist_reload_seconds > 0:
+        application.job_queue.run_repeating(
+            _reload_allowlist,
+            interval=settings.allowlist_reload_seconds,
+            first=settings.allowlist_reload_seconds,
+        )
 
     application.add_handler(MessageHandler(filters.TEXT | filters.CAPTION, on_message))
     application.add_error_handler(on_error)

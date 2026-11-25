@@ -115,20 +115,41 @@ newest messages.
 
 ## Authorization
 
-By default the bot **denies everyone**: nobody can use it
-until you list their Telegram user IDs in `ALLOWED_USER_IDS`. This stops
-strangers who find the bot from spending your AI tokens.
+By default the bot **denies everyone**: nobody can use it until you list their
+Telegram IDs. This stops strangers who find the bot from spending your AI
+tokens.
 
-- `ALLOWED_USER_IDS` is a comma/space-separated list of numeric Telegram user
-  IDs, e.g. `ALLOWED_USER_IDS=123456789,987654321`.
-- If the variable is unset or empty, **no one** is authorized (fail-closed).
+Access is controlled by two allowlists — **user IDs** and **chat IDs** — held
+in a JSON file (`allowlist.json`) that you can edit at runtime:
+
+- `ALLOWED_USER_IDS` and `ALLOWED_CHAT_IDS` in `.env` **seed** the file on the
+  first run. After that the file is authoritative.
+- A request is allowed when the user **or** the chat is allowlisted (the owner
+  always passes). Set `REQUIRE_USER_AND_CHAT=true` to require **both**.
+- Chat IDs for groups/supergroups are negative (e.g. `-1001234567890`).
+
+### Managing the allowlist
+
+The owner (numeric ID in `OWNER_USER_ID`) can manage entries from Telegram:
+
+```text
+/allow 123456789        allow a user (or reply to a message and /allow)
+/deny 123456789         revoke a user (takes effect immediately)
+/allowchat -100123456   allow a chat
+/denychat -100123456    revoke a chat
+/list                   show current entries (owner only)
+/reload                 re-read allowlist.json (for edits made outside the bot)
+```
+
 - Unauthorized triggers are silently ignored. Their ordinary chat messages are
   still recorded, so an authorized user's context mode can still see the full
   group conversation as context.
-- The check is per user, not per chat, so the same allowlist covers both group
-  chats and direct messages with the bot.
-- To find a user's numeric ID, have them message [@userinfobot](https://t.me/userinfobot)
-  (it replies with their ID).
+- Non-owners cannot see or change the allowlist.
+- If `allowlist.json` is corrupt, the bot **fails closed** (denies all
+  non-owners). Fix or delete the file, then send `/reload`.
+- Use immutable numeric IDs — never usernames or display names. A "I am the
+  owner" message grants nothing.
+- To find a user's numeric ID, have them message [@userinfobot](https://t.me/userinfobot).
 
 ## Configuration
 
@@ -154,7 +175,12 @@ All settings live in `.env` (see `.env.example` for comments).
 | `BUSY_NOTICE_COOLDOWN` | `15` | Seconds between busy notices per chat. |
 | `USER_COOLDOWN_SECONDS` | `5` | Per-user cooldown after a request finishes. |
 | `MAX_CONCURRENT_REQUESTS` | `4` | Max chats using the AI API at once. |
-| `ALLOWED_USER_IDS` | *(empty)* | Comma/space-separated user IDs allowed to use the bot. Empty denies everyone. |
+| `ALLOWED_USER_IDS` | *(empty)* | Comma/space-separated user IDs allowed to use the bot. Seeds `allowlist.json` on first run. |
+| `ALLOWED_CHAT_IDS` | *(empty)* | Comma/space-separated chat IDs allowed to use the bot (groups are negative). Seeds `allowlist.json` on first run. |
+| `OWNER_USER_ID` | *(empty)* | Numeric owner ID; bypasses allowlists and can use admin commands. |
+| `ALLOWLIST_FILE` | `allowlist.json` | Path to the runtime-editable JSON allowlist file. |
+| `REQUIRE_USER_AND_CHAT` | `false` | Require both user and chat allowlisting (instead of either). |
+| `ALLOWLIST_RELOAD_SECONDS` | `5` | How often to re-read `allowlist.json`; `0` disables hot reload. |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
 
 ## Notes and limitations

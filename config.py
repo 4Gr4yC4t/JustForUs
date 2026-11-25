@@ -70,6 +70,21 @@ def _int_set_env(name: str) -> frozenset[int]:
     return frozenset(values)
 
 
+def _optional_int_env(name: str) -> int | None:
+    """Parse an optional integer, returning ``None`` when unset or empty.
+
+    Unlike :func:`_int_env`, the value is not clamped to a positive minimum, so
+    it can represent an absent value (``None``) or a negative chat ID.
+    """
+    raw = _env(name)
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise SystemExit(f"{name} must be an integer, got {raw!r}") from exc
+
+
 def _str_set_env(name: str, default: frozenset[str]) -> frozenset[str]:
     """Parse a comma/space-separated list of strings into a lowercased set.
 
@@ -102,6 +117,11 @@ class Settings:
     user_cooldown_seconds: float
     max_concurrent_requests: int
     allowed_user_ids: frozenset[int]
+    allowed_chat_ids: frozenset[int]
+    owner_user_id: int | None
+    allowlist_file: str
+    require_user_and_chat: bool
+    allowlist_reload_seconds: int
     reset_chat_types: frozenset[str]
     log_level: str
 
@@ -147,6 +167,11 @@ class Settings:
             user_cooldown_seconds=max(0.0, _float_env("USER_COOLDOWN_SECONDS", 5.0)),
             max_concurrent_requests=_int_env("MAX_CONCURRENT_REQUESTS", 4),
             allowed_user_ids=_int_set_env("ALLOWED_USER_IDS"),
+            allowed_chat_ids=_int_set_env("ALLOWED_CHAT_IDS"),
+            owner_user_id=_optional_int_env("OWNER_USER_ID"),
+            allowlist_file=_env("ALLOWLIST_FILE") or "allowlist.json",
+            require_user_and_chat=_bool_env("REQUIRE_USER_AND_CHAT", False),
+            allowlist_reload_seconds=_int_env("ALLOWLIST_RELOAD_SECONDS", 5, minimum=0),
             reset_chat_types=_str_set_env("RESET_CHAT_TYPES", frozenset({"private"})),
             log_level=_env("LOG_LEVEL", "INFO").upper(),
         )

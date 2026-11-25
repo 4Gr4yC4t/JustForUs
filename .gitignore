@@ -3,6 +3,9 @@
 .env.*
 !.env.example
 
+# Runtime allowlist state (per-deployment, generated on first run)
+allowlist.json
+
 # Python
 __pycache__/
 *.py[cod]
