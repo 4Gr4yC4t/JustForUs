@@ -44,7 +44,7 @@ class FakeAI:
         self.sufficient_when = sufficient_when
         self.checked: list[str] = []
 
-    async def is_context_sufficient(self, question, author, context):
+    async def is_context_sufficient(self, question, author, context, *, user_id=None):
         self.checked.append(context)
         return self.sufficient_when in context
 
@@ -63,6 +63,7 @@ class ContextBuilderTests(unittest.TestCase):
                 trigger_message=trigger,
                 prompt="question",
                 author="Bob",
+                user_id=100,
                 history=history,
                 ai=ai,
                 settings=fake_settings(),
@@ -89,13 +90,14 @@ class ContextBuilderTests(unittest.TestCase):
                 trigger_message=trigger,
                 prompt="question",
                 author="Bob",
+                user_id=100,
                 history=history,
                 ai=ai,
                 settings=fake_settings(),
             )
         )
 
-        self.assertEqual(context, "Alice: the message being replied to")
+        self.assertEqual(context, "Alice (id 1): the message being replied to")
         self.assertEqual(len(ai.checked), 1)
 
     def test_without_ai_check_uses_recent_messages(self):
@@ -112,6 +114,7 @@ class ContextBuilderTests(unittest.TestCase):
                 trigger_message=trigger,
                 prompt="question",
                 author="Bob",
+                user_id=100,
                 history=history,
                 ai=ai,
                 settings=fake_settings(context_check_with_ai=False),

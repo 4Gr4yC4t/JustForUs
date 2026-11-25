@@ -151,6 +151,29 @@ The owner (numeric ID in `OWNER_USER_ID`) can manage entries from Telegram:
   owner" message grants nothing.
 - To find a user's numeric ID, have them message [@userinfobot](https://t.me/userinfobot).
 
+## Trust and input boundaries
+
+The bot treats everything from Telegram or the AI as untrusted input and keeps
+trusted configuration strictly separate:
+
+- The only content placed in the model's `system` role is the fixed
+  `AI_SYSTEM_PROMPT` (owner configuration) plus a formatting instruction.
+  Every user message, the gathered context, and the bot's own earlier answers
+  are sent in the `user` role only — never `system` or `developer`.
+- Each recorded message keeps its numeric user ID, chat ID, message ID,
+  timestamp, content type (text vs. caption), and forwarding metadata. The
+  context transcript attributes every line to a numeric ID (for example
+  `Alice (id 123456789)`), so display names — which users can change or spoof —
+  never determine "who said what".
+- Forwarded messages are labelled with their origin (`[forwarded from …]`) and
+  replies are attributed through the reply chain, so provenance survives
+  context construction.
+- API keys and the bot token are never placed in model context; they go only
+  to the provider client.
+- The context-sufficiency check is structured model output. Its answer is
+  strictly validated against `SUFFICIENT` / `INSUFFICIENT`; any other reply is
+  rejected (logged, and the bot answers with the context gathered so far).
+
 ## Configuration
 
 All settings live in `.env` (see `.env.example` for comments).

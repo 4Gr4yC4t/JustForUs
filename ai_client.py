@@ -16,6 +16,32 @@ PLAIN_TEXT_INSTRUCTION = (
 )
 
 
+def _who(author: str, user_id: int | None) -> str:
+    """Render the current message's author, including the numeric ID when known."""
+    if user_id is not None:
+        return f"{author} (id {user_id})"
+    return author
+
+
+def _parse_sufficiency(response: str) -> bool:
+    """Strictly parse the model's SUFFICIENT/INSUFFICIENT answer.
+
+    The context-sufficiency check is structured model output; per TS-02 we
+    reject anything that does not match the schema instead of guessing from
+    substrings. The first token must be exactly ``SUFFICIENT`` or
+    ``INSUFFICIENT`` (case-insensitive, surrounding punctuation stripped).
+    """
+    tokens = response.strip().split()
+    if not tokens:
+        raise AIError("The AI returned an empty sufficiency response.")
+    verdict = tokens[0].strip(".,;:!?()[]\"'").upper()
+    if verdict == "SUFFICIENT":
+        return True
+    if verdict == "INSUFFICIENT":
+        return False
+    raise AIError(f"Invalid sufficiency response: {response.strip()[:80]!r}")
+
+
 class AIError(RuntimeError):
     """Raised when the AI API cannot produce an answer."""
 
@@ -65,28 +91,30 @@ class AIClient:
         author: str,
         *,
         context: str | None,
+        user_id: int | None = None,
     ) -> str:
         """Generate an answer.
 
         ``context=None`` means this is a no-context (``/nc``) request.
         A string (possibly empty) means this is a context-mode request.
         """
+        who = _who(author, user_id)
         if context is None:
             user_content = (
                 "Answer the current message directly. "
                 "Do not assume any earlier conversation context.\n\n"
-                f"Current message from {author}:\n{prompt}"
+                f"Current message from {who}:\n{prompt}"
             )
         elif context.strip():
             user_content = (
                 "Conversation context (oldest to newest):\n"
                 f"{context}\n\n"
-                f"Current message from {author}:\n{prompt}"
+                f"Current message from {who}:\n{prompt}"
             )
         else:
             user_content = (
                 "No earlier conversation messages were available.\n\n"
-                f"Current message from {author}:\n{prompt}"
+                f"Current message from {who}:\n{prompt}"
             )
 
         return await self._chat(
@@ -106,8 +134,11 @@ class AIClient:
         question: str,
         author: str,
         context: str,
+        *,
+        user_id: int | None = None,
     ) -> bool:
         """Ask the model whether the gathered context is enough for the context mode."""
+        who = _who(author, user_id)
         response = await self._chat(
             [
                 {
@@ -121,7 +152,7 @@ class AIClient:
                 {
                     "role": "user",
                     "content": (
-                        f"Question from {author}:\n{question}\n\n"
+                        f"Question from {who}:\n{question}\n\n"
                         f"Excerpt (oldest to newest):\n{context}\n\n"
                         "Is this excerpt enough to answer the question?"
                     ),
@@ -131,11 +162,4 @@ class AIClient:
             temperature=0.0,
         )
 
-        normalized = response.upper()
-        if (
-            "INSUFFICIENT" in normalized
-            or "NOT SUFFICIENT" in normalized
-            or normalized.startswith("NO")
-        ):
-            return False
-        return "SUFFICIENT" in normalized or normalized.startswith("YES")
+        return _parse_sufficiency(response)

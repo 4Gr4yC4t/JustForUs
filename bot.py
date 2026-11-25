@@ -83,6 +83,54 @@ def _user_id(message: Message) -> int | None:
     return None
 
 
+def _user_display(user: object) -> str:
+    name = getattr(user, "full_name", None) or getattr(user, "username", None)
+    if name:
+        return name
+    uid = getattr(user, "id", None)
+    return str(uid) if uid is not None else "unknown"
+
+
+def _chat_display(chat: object) -> str:
+    title = getattr(chat, "title", None) or getattr(chat, "username", None)
+    if title:
+        return title
+    cid = getattr(chat, "id", None)
+    return str(cid) if cid is not None else "unknown"
+
+
+def _forward_origin_label(origin: object) -> str:
+    """Render a short, unambiguous label for a forwarded message's origin."""
+    kind = getattr(origin, "type", None)
+
+    if kind == "user":
+        user = getattr(origin, "sender_user", None)
+        if user is None:
+            return "user unknown"
+        uid = getattr(user, "id", None)
+        if uid is not None:
+            return f"user {_user_display(user)} (id {uid})"
+        return f"user {_user_display(user)}"
+
+    if kind == "hidden_user":
+        name = getattr(origin, "sender_user_name", None) or "unknown"
+        return f"user {name}"
+
+    if kind == "chat":
+        chat = getattr(origin, "sender_chat", None)
+        return f"chat {_chat_display(chat)}" if chat is not None else "chat unknown"
+
+    if kind == "channel":
+        chat = getattr(origin, "chat", None)
+        label = f"channel {_chat_display(chat)}" if chat is not None else "channel unknown"
+        signature = getattr(origin, "author_signature", None)
+        if signature:
+            label += f" (by {signature})"
+        return label
+
+    return "unknown source"
+
+
 # ---------------------------------------------------------------------------
 # Owner admin commands
 # ---------------------------------------------------------------------------
@@ -173,16 +221,22 @@ async def _handle_admin_command(
         logger.info("audit deny_chat id=%s by=%s", target, actor)
 
 
-def _to_chat_message(message: Message) -> ChatMessage | None:
-    text = _message_text(message)
-    if not text:
+def _to_chat_message(message: Message, *, text: str | None = None) -> ChatMessage | None:
+    content = text if text is not None else _message_text(message)
+    if not content:
         return None
+    origin = getattr(message, "forward_origin", None)
     return ChatMessage(
         message_id=message.message_id,
         author=_author_name(message),
-        text=text,
+        text=content,
         is_bot=bool(message.from_user and message.from_user.is_bot),
         created_at=message.date.timestamp() if message.date else 0.0,
+        user_id=_user_id(message),
+        chat_id=getattr(message, "chat_id", None),
+        content_type="caption" if message.caption else "text",
+        forwarded=origin is not None,
+        forward_origin=_forward_origin_label(origin) if origin is not None else None,
     )
 
 
@@ -212,6 +266,7 @@ async def _build_context(
     trigger_message: Message,
     prompt: str,
     author: str,
+    user_id: int | None,
     history: ChatHistory,
     ai: AIClient,
     settings: Settings,
@@ -241,7 +296,7 @@ async def _build_context(
         if not context:
             return False
         try:
-            return await ai.is_context_sufficient(prompt, author, context)
+            return await ai.is_context_sufficient(prompt, author, context, user_id=user_id)
         except AIError:
             # If the check fails, stop checking and let the main request try.
             logger.exception("Context sufficiency check failed; using what we have")
@@ -418,16 +473,9 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     try:
         # Remember the user's request. The context builder only looks at
         # messages older than this one.
-        history.add(
-            chat_id,
-            ChatMessage(
-                message_id=message.message_id,
-                author=author,
-                text=prompt,
-                is_bot=False,
-                created_at=message.date.timestamp() if message.date else 0.0,
-            ),
-        )
+        converted = _to_chat_message(message, text=prompt)
+        if converted is not None:
+            history.add(chat_id, converted)
 
         lock = chat_locks.setdefault(chat_id, asyncio.Lock())
 
@@ -444,12 +492,15 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                             trigger_message=message,
                             prompt=prompt,
                             author=author,
+                            user_id=user_id,
                             history=history,
                             ai=ai,
                             settings=settings,
                         )
                     )
-                    answer = await ai.answer(prompt, author, context=context_text)
+                    answer = await ai.answer(
+                        prompt, author, context=context_text, user_id=user_id
+                    )
             except AIError:
                 logger.exception("AI request failed")
                 await message.reply_text(

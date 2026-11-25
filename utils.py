@@ -104,6 +104,21 @@ def split_message(text: str, limit: int = TELEGRAM_MESSAGE_LIMIT) -> list[str]:
     return [part for part in parts if part] or [text[:limit]]
 
 
+def format_author(message: ChatMessage) -> str:
+    """Render an unambiguous author label for a single message.
+
+    Includes the numeric Telegram user ID when known so users with the same
+    display name (or spoofed names) cannot be confused, and marks forwarded
+    messages with their origin.
+    """
+    label = message.author or "Unknown"
+    if message.user_id is not None:
+        label = f"{label} (id {message.user_id})"
+    if message.forwarded:
+        label = f"{label} [forwarded from {message.forward_origin or 'unknown'}]"
+    return label
+
+
 def format_transcript(messages: Iterable[ChatMessage], max_chars: int) -> str:
     """Render messages as "Author: text" lines, keeping the newest ones.
 
@@ -120,7 +135,7 @@ def format_transcript(messages: Iterable[ChatMessage], max_chars: int) -> str:
         if len(text) > MAX_SINGLE_MESSAGE_CHARS:
             text = text[:MAX_SINGLE_MESSAGE_CHARS] + " [...]"
 
-        line = f"{message.author}: {text}"
+        line = f"{format_author(message)}: {text}"
         separator = 1 if lines else 0
         if total + len(line) + separator > max_chars:
             break

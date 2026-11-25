@@ -20,6 +20,17 @@ class ChatMessage:
     text: str
     is_bot: bool = False
     created_at: float = field(default_factory=time.time)
+    # -- provenance (TS-02) -------------------------------------------------
+    # Numeric Telegram identity so display names (changeable/spoofable) never
+    # determine "who said what".
+    user_id: int | None = None
+    chat_id: int | None = None
+    # "text" or "caption".
+    content_type: str = "text"
+    # Whether the message was forwarded, and the human-readable origin it was
+    # forwarded from (e.g. "user Bob (id 2)" or "channel @chan").
+    forwarded: bool = False
+    forward_origin: str | None = None
 
 
 class ChatHistory:

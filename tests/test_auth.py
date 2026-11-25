@@ -17,11 +17,11 @@ class FakeAI:
     def __init__(self):
         self.calls = 0
 
-    async def answer(self, prompt, author, *, context):
+    async def answer(self, prompt, author, *, context, user_id=None):
         self.calls += 1
         return "fake answer"
 
-    async def is_context_sufficient(self, question, author, context):
+    async def is_context_sufficient(self, question, author, context, *, user_id=None):
         return True
 
 
