@@ -30,3 +30,6 @@ htmlcov/
 .DS_Store
 .vscode/
 .idea/
+
+# Technical specifications
+TSs/
