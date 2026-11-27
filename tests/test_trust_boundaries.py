@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ai_client import AIClient, AIError
+from ai_client import AIClient, AIError, TokenUsage
 from bot import _forward_origin_label, _to_chat_message
 from history import ChatMessage
 from utils import format_author, format_transcript
@@ -48,7 +48,7 @@ class CaptureClient(AIClient):
         self.calls.append(
             {"messages": messages, "max_tokens": max_tokens, "temperature": temperature}
         )
-        return self._responses.pop(0)
+        return self._responses.pop(0), TokenUsage()
 
 
 def fake_message(**overrides):
@@ -182,7 +182,7 @@ class AIClientRoleTests(unittest.TestCase):
 class SufficiencyParsingTests(unittest.TestCase):
     def _parse(self, response):
         client = CaptureClient(make_settings(), [response])
-        return asyncio.run(client.is_context_sufficient("q", "Alice", "ctx"))
+        return asyncio.run(client.is_context_sufficient("q", "Alice", "ctx"))[0]
 
     def test_sufficient(self):
         self.assertTrue(self._parse("SUFFICIENT"))

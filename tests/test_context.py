@@ -8,6 +8,7 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import bot
+from ai_client import TokenUsage
 from context import ContextManager
 from history import ChatHistory, ChatMessage
 
@@ -50,7 +51,7 @@ class FakeAI:
 
     async def is_context_sufficient(self, question, author, context, *, user_id=None):
         self.checked.append(context)
-        return self.sufficient_when in context
+        return self.sufficient_when in context, TokenUsage()
 
 
 def build(settings, ai, history, trigger, *, chat_id=1, prompt="question"):
@@ -65,7 +66,7 @@ def build(settings, ai, history, trigger, *, chat_id=1, prompt="question"):
             user_id=100,
             history=history,
         )
-    )
+    )[0]
 
 
 class ContextBuilderTests(unittest.TestCase):

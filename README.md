@@ -115,6 +115,37 @@ newest messages.
 - Rejected prompts are not added to chat context.
 - Set `REJECT_WHILE_BUSY=false` to queue prompts instead of rejecting them.
 
+## Rate limiting
+
+On top of the spam guard above, the bot enforces rate limits and daily usage
+quotas at three levels — **user**, **chat**, and **global**:
+
+- **Request frequency** (sliding window): `RATE_LIMIT_USER_REQUESTS_PER_MINUTE`,
+  `RATE_LIMIT_CHAT_REQUESTS_PER_MINUTE`, and `RATE_LIMIT_GLOBAL_REQUESTS_PER_MINUTE`.
+  A request counts as soon as it is accepted, including requests that later fail.
+- **Concurrency**: a user can have at most `RATE_LIMIT_USER_MAX_CONCURRENT`
+  generations in flight; the chat busy-gating (one request per chat) and
+  `MAX_CONCURRENT_REQUESTS` still apply.
+- **Daily token budgets**: `RATE_LIMIT_USER_DAILY_TOKENS`,
+  `RATE_LIMIT_CHAT_DAILY_TOKENS`, and `RATE_LIMIT_GLOBAL_DAILY_TOKENS` cap the
+  combined input+output tokens per day, resetting at local midnight in
+  `RATE_LIMIT_TIMEZONE`. Actual provider-reported usage is counted (with a
+  conservative estimate as fallback), including the extra model calls made by
+  the context-sufficiency check.
+
+Key properties:
+
+- User quotas aggregate **across all chats**; chat quotas aggregate **across all
+  members** — so switching groups does not reset a user's limits.
+- The owner bypasses user/chat limits (disable with
+  `RATE_LIMIT_EXEMPT_OWNER=false`), but **global** limits and the emergency
+  shutdown always apply to everyone.
+- The owner can pause the whole bot at runtime with `/ratelimit on` (resume with
+  `/ratelimit off`, inspect with `/ratelimit status`). While paused, every model
+  call is rejected.
+- Rejections send a clear, non-sensitive notice (with a retry hint where
+  applicable) and never invoke the model.
+
 ## Authorization
 
 By default the bot **denies everyone**: nobody can use it until you list their
@@ -141,6 +172,7 @@ The owner (numeric ID in `OWNER_USER_ID`) can manage entries from Telegram:
 /denychat -100123456    revoke a chat
 /list                   show current entries (owner only)
 /reload                 re-read allowlist.json (for edits made outside the bot)
+/ratelimit on|off|status pause / resume / inspect the emergency shutdown (owner only)
 ```
 
 - Unauthorized triggers are silently ignored. Their ordinary chat messages are
@@ -234,6 +266,15 @@ All settings live in `.env` (see `.env.example` for comments).
 | `BUSY_NOTICE_COOLDOWN` | `15` | Seconds between busy notices per chat. |
 | `USER_COOLDOWN_SECONDS` | `5` | Per-user cooldown after a request finishes. |
 | `MAX_CONCURRENT_REQUESTS` | `4` | Max chats using the AI API at once. |
+| `RATE_LIMIT_USER_REQUESTS_PER_MINUTE` | `10` | Requests/min per user; `0` disables. |
+| `RATE_LIMIT_CHAT_REQUESTS_PER_MINUTE` | `30` | Requests/min per chat (all members); `0` disables. |
+| `RATE_LIMIT_GLOBAL_REQUESTS_PER_MINUTE` | `0` | Requests/min across the bot; `0` disables. |
+| `RATE_LIMIT_USER_MAX_CONCURRENT` | `1` | Max generations in flight per user; `0` disables. |
+| `RATE_LIMIT_USER_DAILY_TOKENS` | `100000` | Daily token budget per user; `0` disables. |
+| `RATE_LIMIT_CHAT_DAILY_TOKENS` | `500000` | Daily token budget per chat; `0` disables. |
+| `RATE_LIMIT_GLOBAL_DAILY_TOKENS` | `0` | Daily token budget for the whole bot; `0` disables. |
+| `RATE_LIMIT_TIMEZONE` | `UTC` | IANA timezone for daily-quota reset. |
+| `RATE_LIMIT_EXEMPT_OWNER` | `true` | Owner bypasses user/chat rate limits (never global). |
 | `ALLOWED_USER_IDS` | *(empty)* | Comma/space-separated user IDs allowed to use the bot. Seeds `allowlist.json` on first run. |
 | `ALLOWED_CHAT_IDS` | *(empty)* | Comma/space-separated chat IDs allowed to use the bot (groups are negative). Seeds `allowlist.json` on first run. |
 | `OWNER_USER_ID` | *(empty)* | Numeric owner ID; bypasses allowlists and can use admin commands. |
@@ -250,6 +291,12 @@ All settings live in `.env` (see `.env.example` for comments).
 
 - History is **in memory**. Restarting the bot clears it. This keeps the project
   dependency-free from a database; add SQLite/Redis if you need persistence.
+- Rate-limit counters and daily token quotas are likewise **in memory** and reset
+  on restart (TS-06's centralized-store recommendation is deliberately not
+  followed, matching the no-database philosophy). Token usage is counted from
+  provider-reported numbers when available and otherwise from the
+  `ESTIMATE_CHARS_PER_TOKEN` estimate, so daily budgets are approximate for
+  providers that do not report usage.
 - The bot can only use messages Telegram actually delivers to it. Group privacy
   mode and the bot being offline limit that history.
 - The context mode makes at least one extra AI call for the sufficiency check. On long

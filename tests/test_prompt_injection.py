@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import bot
 from access import AllowlistStore
+from ai_client import TokenUsage
 from context import ContextManager
 from history import ChatHistory, ChatMessage
 from prompt_injection import (
@@ -32,6 +33,7 @@ from prompt_injection import (
     REASON_ROLE_HIJACK,
     PromptInjectionDetector,
 )
+from rate_limit import RateLimiter
 from spam_guard import SpamGuard
 
 
@@ -147,10 +149,10 @@ class RecordingAI:
     async def answer(self, prompt, author, *, context, user_id=None):
         self.calls += 1
         self.last_context = context
-        return "fake answer"
+        return "fake answer", TokenUsage()
 
     async def is_context_sufficient(self, question, author, context, *, user_id=None):
-        return True
+        return True, TokenUsage()
 
 
 class FakeBot:
@@ -225,6 +227,7 @@ def make_context(ai, *, strip_context=True):
                 "context": ContextManager(settings, ai),
                 "chat_locks": {},
                 "spam_guard": SpamGuard(),
+                "rate_limiter": RateLimiter(user_max_concurrent=0),
                 "allowlist": store,
                 "injection": PromptInjectionDetector(),
             }

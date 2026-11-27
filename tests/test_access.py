@@ -219,6 +219,21 @@ class ParseAdminCommandTests(unittest.TestCase):
         self.assertIsNone(parse_admin_command("hello /allow please"))
         self.assertIsNone(parse_admin_command("/nc hello"))
 
+    def test_ratelimit_on_off_status(self):
+        self.assertEqual(parse_admin_command("/ratelimit on").action, "ratelimit_on")
+        self.assertEqual(parse_admin_command("/ratelimit off").action, "ratelimit_off")
+        self.assertEqual(parse_admin_command("/ratelimit").action, "ratelimit_status")
+        self.assertEqual(
+            parse_admin_command("/ratelimit status").action, "ratelimit_status"
+        )
+
+    def test_ratelimit_mention_filtering(self):
+        self.assertIsNone(
+            parse_admin_command("/ratelimit@OtherBot on", bot_username="MyBot")
+        )
+        cmd = parse_admin_command("/ratelimit@MyBot on", bot_username="MyBot")
+        self.assertEqual(cmd.action, "ratelimit_on")
+
 
 if __name__ == "__main__":
     unittest.main()

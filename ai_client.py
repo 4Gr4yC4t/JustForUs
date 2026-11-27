@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 from openai import AsyncOpenAI
 
@@ -10,6 +11,29 @@ from config import Settings
 from token_budget import TokenCounter, truncate_context_to_tokens
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class TokenUsage:
+    """Token counts for one generation, tracked separately per TS-06."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.input_tokens + self.output_tokens
+
+    def __add__(self, other: TokenUsage) -> TokenUsage:
+        if not isinstance(other, TokenUsage):
+            return NotImplemented
+        return TokenUsage(
+            self.input_tokens + other.input_tokens,
+            self.output_tokens + other.output_tokens,
+        )
+
+
+ZERO_USAGE = TokenUsage()
 
 PLAIN_TEXT_INSTRUCTION = (
     "Write the answer as plain text suitable for Telegram. "
@@ -84,6 +108,26 @@ class AIClient:
             getattr(usage, "total_tokens", None),
         )
 
+    def _extract_usage(
+        self, response: object, messages: list[dict[str, str]], content: str
+    ) -> TokenUsage:
+        """Return the provider-reported usage, or a conservative estimate.
+
+        Providers vary in whether they report token counts, so when the numbers
+        are absent we fall back to the :class:`TokenCounter` estimate rather than
+        silently reporting zero (which would under-count daily quotas).
+        """
+        usage = getattr(response, "usage", None)
+        if usage is not None:
+            prompt = getattr(usage, "prompt_tokens", None)
+            completion = getattr(usage, "completion_tokens", None)
+            if isinstance(prompt, int) and isinstance(completion, int):
+                return TokenUsage(input_tokens=prompt, output_tokens=completion)
+        return TokenUsage(
+            input_tokens=self._counter.count_messages(messages),
+            output_tokens=self._counter.count_tokens(content),
+        )
+
     def _build_user_content(self, prompt: str, who: str, context: str | None) -> str:
         """Render the single user message for a request.
 
@@ -113,7 +157,7 @@ class AIClient:
         *,
         max_tokens: int,
         temperature: float,
-    ) -> str:
+    ) -> tuple[str, TokenUsage]:
         try:
             response = await self._client.chat.completions.create(
                 model=self._model,
@@ -125,15 +169,16 @@ class AIClient:
             logger.exception("AI API request failed")
             raise AIError(str(exc)) from exc
 
-        self._log_usage(response)
-
         if not response.choices:
             raise AIError("The AI API returned no choices.")
 
         content = response.choices[0].message.content
         if not content:
             raise AIError("The AI API returned an empty answer.")
-        return content.strip()
+
+        usage = self._extract_usage(response, messages, content)
+        self._log_usage(response)
+        return content.strip(), usage
 
     async def answer(
         self,
@@ -142,8 +187,8 @@ class AIClient:
         *,
         context: str | None,
         user_id: int | None = None,
-    ) -> str:
-        """Generate an answer.
+    ) -> tuple[str, TokenUsage]:
+        """Generate an answer, returning ``(text, usage)``.
 
         ``context=None`` means this is a no-context (``/nc``) request.
         A string (possibly empty) means this is a context-mode request.
@@ -196,10 +241,14 @@ class AIClient:
         context: str,
         *,
         user_id: int | None = None,
-    ) -> bool:
-        """Ask the model whether the gathered context is enough for the context mode."""
+    ) -> tuple[bool, TokenUsage]:
+        """Ask the model whether the gathered context is enough for the context mode.
+
+        Returns ``(sufficient, usage)`` so callers can account the check's tokens
+        against daily quotas (TS-06).
+        """
         who = _who(author, user_id)
-        response = await self._chat(
+        response, usage = await self._chat(
             [
                 {
                     "role": "system",
@@ -222,4 +271,4 @@ class AIClient:
             temperature=0.0,
         )
 
-        return _parse_sufficiency(response)
+        return _parse_sufficiency(response), usage

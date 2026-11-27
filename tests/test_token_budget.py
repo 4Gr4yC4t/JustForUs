@@ -177,13 +177,17 @@ class AIClientBudgetTests(unittest.TestCase):
         )
         client, fake = make_client()
         fake.chat.completions.usage = usage
-        result = asyncio.run(client.answer("hello", "Alice", context=None, user_id=1))
-        self.assertEqual(result, "answer")
+        text, used = asyncio.run(client.answer("hello", "Alice", context=None, user_id=1))
+        self.assertEqual(text, "answer")
+        self.assertEqual(used.input_tokens, 10)
+        self.assertEqual(used.output_tokens, 5)
 
     def test_missing_usage_does_not_crash(self):
         client, _ = make_client()
-        result = asyncio.run(client.answer("hello", "Alice", context=None, user_id=1))
-        self.assertEqual(result, "answer")
+        text, used = asyncio.run(client.answer("hello", "Alice", context=None, user_id=1))
+        self.assertEqual(text, "answer")
+        # Falls back to the character-based estimate rather than zero.
+        self.assertGreater(used.total, 0)
 
 
 if __name__ == "__main__":

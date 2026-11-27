@@ -41,7 +41,7 @@ from access import (
     authorize,
     parse_admin_command,
 )
-from ai_client import AIClient, AIError
+from ai_client import AIClient, AIError, ZERO_USAGE
 from config import Settings
 from context import ContextManager
 from history import ChatHistory, ChatMessage
@@ -49,6 +49,11 @@ from prompt_injection import (
     OUTCOME_BLOCKED,
     OUTCOME_SUSPICIOUS,
     PromptInjectionDetector,
+)
+from rate_limit import (
+    REASON_EMERGENCY_SHUTDOWN,
+    RateLimitDecision,
+    RateLimiter,
 )
 from spam_guard import SpamGuard
 from utils import parse_trigger, split_message
@@ -58,6 +63,8 @@ logger = logging.getLogger(__name__)
 MAX_REPLY_CHAIN_DEPTH = 20
 BUSY_NOTICE = "⏳ Still working on the previous request. Please wait."
 COOLDOWN_NOTICE = "⏳ Please wait a few seconds before sending another request."
+RATE_LIMIT_NOTICE = "⏳ Rate limit reached. Please try again later."
+EMERGENCY_SHUTDOWN_NOTICE = "🛑 The bot is temporarily paused by the owner."
 INJECTION_REFUSAL = "I can't help with that request."
 
 
@@ -162,6 +169,7 @@ async def _handle_admin_command(
     cmd: AdminCommand,
     store: AllowlistStore,
     owner_id: int | None,
+    rate_limiter: RateLimiter,
 ) -> None:
     """Execute an owner-only admin command, silently ignoring non-owners."""
     decision = authorize(
@@ -177,6 +185,24 @@ async def _handle_admin_command(
         return
 
     actor = _user_id(message)
+
+    if cmd.action == "ratelimit_on":
+        rate_limiter.set_emergency_shutdown(True)
+        await message.reply_text(
+            "🛑 Emergency shutdown enabled: all model calls are now rejected."
+        )
+        logger.info("audit ratelimit_on by=%s", actor)
+        return
+    if cmd.action == "ratelimit_off":
+        rate_limiter.set_emergency_shutdown(False)
+        await message.reply_text("✅ Emergency shutdown disabled.")
+        logger.info("audit ratelimit_off by=%s", actor)
+        return
+    if cmd.action == "ratelimit_status":
+        state = "on" if rate_limiter.emergency_shutdown else "off"
+        await message.reply_text(f"Rate-limit emergency shutdown is {state}.")
+        logger.info("audit ratelimit_status by=%s state=%s", actor, state)
+        return
 
     if cmd.action == "list":
         users = sorted(store.users)
@@ -302,6 +328,16 @@ async def _send_rejection_notice(
         logger.warning("Could not send rejection notice", exc_info=True)
 
 
+def _rate_limit_notice(decision: RateLimitDecision) -> str:
+    """Render a clear, non-sensitive notice for a rate-limit rejection."""
+    if decision.reason == REASON_EMERGENCY_SHUTDOWN:
+        return EMERGENCY_SHUTDOWN_NOTICE
+    if decision.retry_after > 0:
+        seconds = max(1, int(decision.retry_after + 0.999))
+        return f"⏳ Rate limit reached. Try again in {seconds}s."
+    return RATE_LIMIT_NOTICE
+
+
 # ---------------------------------------------------------------------------
 # Update handler
 # ---------------------------------------------------------------------------
@@ -331,6 +367,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     context_manager: ContextManager = context.application.bot_data["context"]
     chat_locks: dict[int, asyncio.Lock] = context.application.bot_data["chat_locks"]
     guard: SpamGuard = context.application.bot_data["spam_guard"]
+    rate_limiter: RateLimiter = context.application.bot_data["rate_limiter"]
     store: AllowlistStore = context.application.bot_data["allowlist"]
 
     user_id = _user_id(message)
@@ -339,7 +376,9 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     # recorded as chatter.
     admin_cmd = parse_admin_command(text, context.bot.username)
     if admin_cmd is not None:
-        await _handle_admin_command(message, admin_cmd, store, settings.owner_user_id)
+        await _handle_admin_command(
+            message, admin_cmd, store, settings.owner_user_id, rate_limiter
+        )
         return
 
     trigger = parse_trigger(text, context.bot.username, message.chat.type)
@@ -436,6 +475,27 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await _send_rejection_notice(message, guard, notice)
         return
 
+    # Rate limiting (TS-06): request frequency, per-user concurrency, daily
+    # token budgets, and the emergency shutdown. Checked after the spam guard
+    # so a busy/cooldown rejection stays cheap; the busy slot is released
+    # without a cooldown if a rate limit rejects the request.
+    is_owner = (
+        user_id is not None
+        and settings.owner_user_id is not None
+        and user_id == settings.owner_user_id
+    )
+    decision = rate_limiter.reserve(user_id, chat_id, owner=is_owner)
+    if not decision.allowed:
+        guard.cancel(chat_id)
+        logger.debug(
+            "Rate limited chat=%s reason=%s retry_after=%.1f",
+            chat_id,
+            decision.reason,
+            decision.retry_after,
+        )
+        await _send_rejection_notice(message, guard, _rate_limit_notice(decision))
+        return
+
     try:
         # Remember the user's request. The context builder only looks at
         # messages older than this one.
@@ -450,10 +510,11 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
             try:
                 async with guard.semaphore:
-                    context_text = (
-                        None
-                        if trigger.mode == "nc" or strip_context
-                        else await context_manager.build(
+                    total_usage = ZERO_USAGE
+                    if trigger.mode == "nc" or strip_context:
+                        context_text = None
+                    else:
+                        context_text, check_usage = await context_manager.build(
                             chat_id=chat_id,
                             trigger_message_id=message.message_id,
                             reply_chain=_reply_chain(message),
@@ -462,7 +523,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                             user_id=user_id,
                             history=history,
                         )
-                    )
+                        total_usage = total_usage + check_usage
                     # Contain any injection that surfaced from the gathered
                     # context by dropping it (answer without context instead).
                     if context_text:
@@ -480,8 +541,15 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                                 chat_id,
                             )
                             context_text = None
-                    answer = await ai.answer(
+                    answer, answer_usage = await ai.answer(
                         prompt, author, context=context_text, user_id=user_id
+                    )
+                    total_usage = total_usage + answer_usage
+                    rate_limiter.account(
+                        user_id,
+                        chat_id,
+                        input_tokens=total_usage.input_tokens,
+                        output_tokens=total_usage.output_tokens,
                     )
             except AIError:
                 logger.exception("AI request failed")
@@ -503,6 +571,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                 if converted is not None:
                     history.add(chat_id, converted)
     finally:
+        rate_limiter.release(user_id, chat_id)
         guard.finish(chat_id, user_id)
 
 
@@ -547,6 +616,17 @@ def main() -> None:
         busy_notice_cooldown=settings.busy_notice_cooldown,
         user_cooldown_seconds=settings.user_cooldown_seconds,
         max_concurrent_requests=settings.max_concurrent_requests,
+    )
+    application.bot_data["rate_limiter"] = RateLimiter(
+        user_requests_per_minute=settings.rate_limit_user_requests_per_minute,
+        chat_requests_per_minute=settings.rate_limit_chat_requests_per_minute,
+        global_requests_per_minute=settings.rate_limit_global_requests_per_minute,
+        user_max_concurrent=settings.rate_limit_user_max_concurrent,
+        user_daily_tokens=settings.rate_limit_user_daily_tokens,
+        chat_daily_tokens=settings.rate_limit_chat_daily_tokens,
+        global_daily_tokens=settings.rate_limit_global_daily_tokens,
+        timezone_name=settings.rate_limit_timezone,
+        exempt_owner=settings.rate_limit_exempt_owner,
     )
     application.bot_data["injection"] = PromptInjectionDetector(
         enabled=settings.prompt_injection_enabled,

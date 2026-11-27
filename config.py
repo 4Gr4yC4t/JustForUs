@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
@@ -97,6 +98,20 @@ def _str_set_env(name: str, default: frozenset[str]) -> frozenset[str]:
     return frozenset(part.lower() for part in raw.replace(",", " ").split())
 
 
+def _timezone_env(name: str, default: str) -> str:
+    """Parse and validate an IANA timezone name, aborting on a bad value.
+
+    A malformed timezone would silently reset daily quotas at the wrong time, so
+    it is rejected at startup (fail fast) like other malformed configuration.
+    """
+    raw = _env(name) or default
+    try:
+        ZoneInfo(raw)
+    except Exception as exc:
+        raise SystemExit(f"{name} must be a valid IANA timezone, got {raw!r}") from exc
+    return raw
+
+
 @dataclass(frozen=True)
 class Settings:
     telegram_bot_token: str
@@ -123,6 +138,15 @@ class Settings:
     busy_notice_cooldown: float
     user_cooldown_seconds: float
     max_concurrent_requests: int
+    rate_limit_user_requests_per_minute: int
+    rate_limit_chat_requests_per_minute: int
+    rate_limit_global_requests_per_minute: int
+    rate_limit_user_max_concurrent: int
+    rate_limit_user_daily_tokens: int
+    rate_limit_chat_daily_tokens: int
+    rate_limit_global_daily_tokens: int
+    rate_limit_timezone: str
+    rate_limit_exempt_owner: bool
     allowed_user_ids: frozenset[int]
     allowed_chat_ids: frozenset[int]
     owner_user_id: int | None
@@ -188,6 +212,29 @@ class Settings:
             busy_notice_cooldown=max(0.0, _float_env("BUSY_NOTICE_COOLDOWN", 15.0)),
             user_cooldown_seconds=max(0.0, _float_env("USER_COOLDOWN_SECONDS", 5.0)),
             max_concurrent_requests=_int_env("MAX_CONCURRENT_REQUESTS", 4),
+            rate_limit_user_requests_per_minute=_int_env(
+                "RATE_LIMIT_USER_REQUESTS_PER_MINUTE", 10, minimum=0
+            ),
+            rate_limit_chat_requests_per_minute=_int_env(
+                "RATE_LIMIT_CHAT_REQUESTS_PER_MINUTE", 30, minimum=0
+            ),
+            rate_limit_global_requests_per_minute=_int_env(
+                "RATE_LIMIT_GLOBAL_REQUESTS_PER_MINUTE", 0, minimum=0
+            ),
+            rate_limit_user_max_concurrent=_int_env(
+                "RATE_LIMIT_USER_MAX_CONCURRENT", 1, minimum=0
+            ),
+            rate_limit_user_daily_tokens=_int_env(
+                "RATE_LIMIT_USER_DAILY_TOKENS", 100_000, minimum=0
+            ),
+            rate_limit_chat_daily_tokens=_int_env(
+                "RATE_LIMIT_CHAT_DAILY_TOKENS", 500_000, minimum=0
+            ),
+            rate_limit_global_daily_tokens=_int_env(
+                "RATE_LIMIT_GLOBAL_DAILY_TOKENS", 0, minimum=0
+            ),
+            rate_limit_timezone=_timezone_env("RATE_LIMIT_TIMEZONE", "UTC"),
+            rate_limit_exempt_owner=_bool_env("RATE_LIMIT_EXEMPT_OWNER", True),
             allowed_user_ids=_int_set_env("ALLOWED_USER_IDS"),
             allowed_chat_ids=_int_set_env("ALLOWED_CHAT_IDS"),
             owner_user_id=_optional_int_env("OWNER_USER_ID"),

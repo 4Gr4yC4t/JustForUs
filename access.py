@@ -259,7 +259,7 @@ def authorize(
 
 @dataclass(frozen=True)
 class AdminCommand:
-    action: str  # "allow_user", "allow_chat", "deny_user", "deny_chat", "list", "reload"
+    action: str  # "allow_user", "allow_chat", "deny_user", "deny_chat", "list", "reload", "ratelimit_on", "ratelimit_off", "ratelimit_status"
     target_id: int | None = None
 
 
@@ -270,6 +270,20 @@ _ADMIN_ACTIONS = {
     "denychat": "deny_chat",
     "list": "list",
     "reload": "reload",
+}
+
+# /ratelimit toggles the global emergency-shutdown / degraded mode (TS-06). It
+# is parsed separately because its argument is a word ("on"/"off"/"status"),
+# not the numeric ID the other admin commands accept.
+_RATELIMIT_RE = re.compile(
+    r"^\s*/ratelimit(?:@([A-Za-z0-9_]+))?(?:\s+(on|off|status))?(?=\s|$)",
+    re.IGNORECASE,
+)
+
+_RATELIMIT_ACTIONS = {
+    "on": "ratelimit_on",
+    "off": "ratelimit_off",
+    "status": "ratelimit_status",
 }
 
 # Admin commands must start the message (optional leading whitespace). The
@@ -292,6 +306,14 @@ def parse_admin_command(
     A command that mentions a different bot (``/allow@OtherBot``) is skipped so
     multiple bots can share a group.
     """
+    ratelimit = _RATELIMIT_RE.search(text)
+    if ratelimit is not None:
+        mention = ratelimit.group(1)
+        if mention and bot_username and mention.lower() != bot_username.lower():
+            return None
+        sub = (ratelimit.group(2) or "status").lower()
+        return AdminCommand(action=_RATELIMIT_ACTIONS[sub])
+
     match = _ADMIN_COMMAND_RE.search(text)
     if match is None:
         return None

@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import time
 
-from ai_client import AIClient, AIError
+from ai_client import AIClient, AIError, TokenUsage, ZERO_USAGE
 from config import Settings
 from history import ChatHistory, ChatMessage
 from utils import estimate_tokens, format_transcript
@@ -58,9 +58,15 @@ class ContextManager:
         author: str,
         user_id: int | None,
         history: ChatHistory,
-    ) -> str:
-        """Assemble the context transcript for a single context-mode request."""
+    ) -> tuple[str, TokenUsage]:
+        """Assemble the context transcript for a single context-mode request.
+
+        Returns ``(context, usage)`` where ``usage`` is the token usage consumed
+        by any model-assisted sufficiency checks, so the caller can account it
+        against daily quotas (TS-06).
+        """
         now = time.time()
+        usage = ZERO_USAGE
         candidates = [
             message
             for message in history.before(chat_id, trigger_message_id)
@@ -87,24 +93,27 @@ class ContextManager:
         if not self._settings.context_check_with_ai:
             for message in candidates:
                 selected.setdefault(message.message_id, message)
-            return render()
+            return render(), usage
 
         async def is_enough() -> bool:
+            nonlocal usage
             context = render()
             if not context:
                 return False
             try:
-                return await self._ai.is_context_sufficient(
+                sufficient, check_usage = await self._ai.is_context_sufficient(
                     prompt, author, context, user_id=user_id
                 )
             except AIError:
                 # If the check fails, stop checking and let the main request try.
                 logger.exception("Context sufficiency check failed; using what we have")
                 return True
+            usage = usage + check_usage
+            return sufficient
 
         # The reply chain alone may already answer the question.
         if selected and await is_enough():
-            return render()
+            return render(), usage
 
         # Otherwise walk backwards from the newest message. After each chunk we
         # ask the model whether the accumulated context is sufficient.
@@ -124,4 +133,4 @@ class ContextManager:
             if await is_enough():
                 break
 
-        return render()
+        return render(), usage

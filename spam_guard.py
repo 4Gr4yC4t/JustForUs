@@ -77,6 +77,15 @@ class SpamGuard:
         if user_id:
             self._last_request_at[user_id] = time.monotonic() if now is None else now
 
+    def cancel(self, chat_id: int) -> None:
+        """Release a chat's busy slot *without* starting a cooldown.
+
+        Used when a request is reserved by :meth:`try_begin` but then rejected by
+        a later gate (rate limiting), so the user is not penalized with a
+        cooldown for a request that never reached the model.
+        """
+        self._busy_chats.discard(chat_id)
+
     def allow_notice(self, chat_id: int, *, now: float | None = None) -> bool:
         """Return True at most once per notice cooldown window per chat."""
         current = time.monotonic() if now is None else now

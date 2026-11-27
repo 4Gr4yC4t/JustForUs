@@ -46,6 +46,7 @@ docker run --rm --env-file .env telegram-ai-bot
 | `context.py` | TS-04: `ContextManager` bounded context assembly (selection, sufficiency loop, transcript rendering). |
 | `history.py` | `ChatHistory` in-memory per-chat ring buffer; `ChatMessage` dataclass. |
 | `spam_guard.py` | `SpamGuard`: busy gating, per-user cooldown, global semaphore. |
+| `rate_limit.py` | TS-06: `RateLimiter` (request frequency, per-user concurrency, daily token quotas, emergency shutdown). |
 | `utils.py` | `parse_trigger`, `split_message`, `format_transcript`, `estimate_tokens`. |
 | `tests/` | `unittest` suites mirroring the modules above. |
 
@@ -62,7 +63,12 @@ docker run --rm --env-file .env telegram-ai-bot
    `asyncio.Lock`. For the context mode, `ContextManager.build` walks history
    newest-first, checking sufficiency after each chunk; for `/nc`, no context
    is gathered.
-6. `AIClient.answer` generates the reply; the answer is stored back into history.
+6. `RateLimiter.reserve` checks request frequency, per-user concurrency, daily
+   token budgets, and the emergency shutdown; on rejection the busy slot is
+   released via `SpamGuard.cancel` and a notice is sent. After generation,
+   `RateLimiter.account` debits actual token usage (the sufficiency checks
+   included).
+7. `AIClient.answer` generates the reply; the answer is stored back into history.
 
 Shared singletons (`settings`, `history`, `ai`, `context`, `chat_locks`,
 `spam_guard`) live in `application.bot_data`, set up in `main()`.
