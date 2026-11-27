@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import bot
 from access import AllowlistStore
+from context import ContextManager
 from history import ChatHistory, ChatMessage
 from prompt_injection import (
     ACTION_ALLOW,
@@ -200,24 +201,28 @@ class FakeMessage:
 def make_context(ai, *, strip_context=True):
     store = AllowlistStore(os.path.join(tempfile.mkdtemp(), "allowlist.json"))
     store.load(seed_users=frozenset({100}))
+    settings = SimpleNamespace(
+        allowed_user_ids=frozenset({100}),
+        allowed_chat_ids=frozenset(),
+        owner_user_id=None,
+        require_user_and_chat=False,
+        reset_chat_types=frozenset({"private"}),
+        context_check_with_ai=False,
+        context_max_messages=60,
+        context_chunk_size=5,
+        context_max_check_rounds=10,
+        context_max_chars=10_000,
+        context_max_tokens=10_000,
+        context_max_age_seconds=86_400,
+        prompt_injection_strip_context=strip_context,
+    )
     return SimpleNamespace(
         application=SimpleNamespace(
             bot_data={
-                "settings": SimpleNamespace(
-                    allowed_user_ids=frozenset({100}),
-                    allowed_chat_ids=frozenset(),
-                    owner_user_id=None,
-                    require_user_and_chat=False,
-                    reset_chat_types=frozenset({"private"}),
-                    context_check_with_ai=False,
-                    context_max_messages=60,
-                    context_chunk_size=5,
-                    context_max_check_rounds=10,
-                    context_max_chars=10_000,
-                    prompt_injection_strip_context=strip_context,
-                ),
+                "settings": settings,
                 "history": ChatHistory(50),
                 "ai": ai,
+                "context": ContextManager(settings, ai),
                 "chat_locks": {},
                 "spam_guard": SpamGuard(),
                 "allowlist": store,

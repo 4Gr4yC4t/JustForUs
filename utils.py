@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -119,13 +120,44 @@ def format_author(message: ChatMessage) -> str:
     return label
 
 
-def format_transcript(messages: Iterable[ChatMessage], max_chars: int) -> str:
-    """Render messages as "Author: text" lines, keeping the newest ones.
+# Rough characters-per-token ratio used to bound context before the precise
+# tokenizer accounting from TS-05 lands.
+CHARS_PER_TOKEN = 4
 
-    Older lines are dropped first when the character budget is exceeded.
+
+def estimate_tokens(text: str) -> int:
+    """Coarse token estimate (about 4 characters per token).
+
+    Deliberately cheap and dependency-free; TS-05 replaces this with
+    tokenizer-based counting.
+    """
+    return (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN
+
+
+def _format_timestamp(created_at: float) -> str:
+    """Render a compact UTC timestamp, or an empty string when unknown.
+
+    ``created_at <= 0`` means the timestamp is unknown (for example a synthetic
+    test message) and is omitted rather than rendered as an epoch near 1970.
+    """
+    if created_at <= 0:
+        return ""
+    return time.strftime("[%Y-%m-%d %H:%M:%S]", time.gmtime(created_at))
+
+
+def format_transcript(
+    messages: Iterable[ChatMessage],
+    max_chars: int,
+    max_tokens: int | None = None,
+) -> str:
+    """Render messages as timestamped "Author: text" lines, newest first.
+
+    Older lines are dropped first when the character budget or the optional
+    (coarse, chars/4) token budget is exceeded.
     """
     lines: list[str] = []
-    total = 0
+    total_chars = 0
+    total_tokens = 0
 
     ordered = sorted(messages, key=lambda message: message.message_id)
     for message in reversed(ordered):
@@ -135,12 +167,19 @@ def format_transcript(messages: Iterable[ChatMessage], max_chars: int) -> str:
         if len(text) > MAX_SINGLE_MESSAGE_CHARS:
             text = text[:MAX_SINGLE_MESSAGE_CHARS] + " [...]"
 
-        line = f"{format_author(message)}: {text}"
+        author = format_author(message)
+        stamp = _format_timestamp(message.created_at)
+        line = f"{stamp} {author}: {text}" if stamp else f"{author}: {text}"
+
         separator = 1 if lines else 0
-        if total + len(line) + separator > max_chars:
+        if total_chars + len(line) + separator > max_chars:
+            break
+        line_tokens = estimate_tokens(line)
+        if max_tokens is not None and total_tokens + line_tokens > max_tokens:
             break
         lines.append(line)
-        total += len(line) + separator
+        total_chars += len(line) + separator
+        total_tokens += line_tokens
 
     lines.reverse()
     return "\n".join(lines)

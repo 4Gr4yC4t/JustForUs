@@ -1,12 +1,14 @@
 import asyncio
 import os
 import sys
+import time
 import unittest
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import bot
+from context import ContextManager
 from history import ChatHistory, ChatMessage
 
 
@@ -34,6 +36,8 @@ def fake_settings(**overrides):
         "context_chunk_size": 5,
         "context_max_check_rounds": 10,
         "context_max_chars": 10_000,
+        "context_max_tokens": 10_000,
+        "context_max_age_seconds": 86_400,
     }
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -49,6 +53,21 @@ class FakeAI:
         return self.sufficient_when in context
 
 
+def build(settings, ai, history, trigger, *, chat_id=1, prompt="question"):
+    manager = ContextManager(settings, ai)
+    return asyncio.run(
+        manager.build(
+            chat_id=chat_id,
+            trigger_message_id=trigger.message_id,
+            reply_chain=bot._reply_chain(trigger),
+            prompt=prompt,
+            author="Bob",
+            user_id=100,
+            history=history,
+        )
+    )
+
+
 class ContextBuilderTests(unittest.TestCase):
     def test_stops_checking_once_context_is_enough(self):
         history = ChatHistory(100)
@@ -57,18 +76,7 @@ class ContextBuilderTests(unittest.TestCase):
 
         ai = FakeAI("msg 21")
         trigger = fake_message(31, "@TestBot question")
-        context = asyncio.run(
-            bot._build_context(
-                chat_id=1,
-                trigger_message=trigger,
-                prompt="question",
-                author="Bob",
-                user_id=100,
-                history=history,
-                ai=ai,
-                settings=fake_settings(),
-            )
-        )
+        context = build(fake_settings(), ai, history, trigger)
 
         # Newest chunk (26-30) is checked first, then 21-25.
         self.assertEqual(len(ai.checked), 2)
@@ -84,18 +92,7 @@ class ContextBuilderTests(unittest.TestCase):
         trigger = fake_message(3, "@TestBot question", reply_to=replied)
         ai = FakeAI("the message being replied to")
 
-        context = asyncio.run(
-            bot._build_context(
-                chat_id=1,
-                trigger_message=trigger,
-                prompt="question",
-                author="Bob",
-                user_id=100,
-                history=history,
-                ai=ai,
-                settings=fake_settings(),
-            )
-        )
+        context = build(fake_settings(), ai, history, trigger)
 
         self.assertEqual(context, "Alice (id 1): the message being replied to")
         self.assertEqual(len(ai.checked), 1)
@@ -108,22 +105,66 @@ class ContextBuilderTests(unittest.TestCase):
         trigger = fake_message(11, "@TestBot question")
         ai = FakeAI("never")
 
-        context = asyncio.run(
-            bot._build_context(
-                chat_id=1,
-                trigger_message=trigger,
-                prompt="question",
-                author="Bob",
-                user_id=100,
-                history=history,
-                ai=ai,
-                settings=fake_settings(context_check_with_ai=False),
-            )
+        context = build(
+            fake_settings(context_check_with_ai=False), ai, history, trigger
         )
 
         self.assertEqual(ai.checked, [])
         self.assertIn("msg 10", context)
         self.assertIn("msg 1", context)
+
+
+class AgeFilterTests(unittest.TestCase):
+    def test_old_messages_are_excluded(self):
+        history = ChatHistory(100)
+        now = time.time()
+        history.add(1, ChatMessage(1, "Alice", "fresh", created_at=now))
+        history.add(1, ChatMessage(2, "Bob", "stale", created_at=now - 7 * 86_400))
+
+        trigger = fake_message(3, "@TestBot question")
+        ai = FakeAI("never")
+
+        context = build(
+            fake_settings(context_check_with_ai=False, context_max_age_seconds=86_400),
+            ai,
+            history,
+            trigger,
+        )
+
+        self.assertIn("fresh", context)
+        self.assertNotIn("stale", context)
+
+    def test_unknown_timestamp_is_included(self):
+        history = ChatHistory(100)
+        history.add(1, ChatMessage(1, "Alice", "no timestamp", created_at=0.0))
+
+        trigger = fake_message(2, "@TestBot question")
+        ai = FakeAI("never")
+
+        context = build(
+            fake_settings(context_check_with_ai=False, context_max_age_seconds=86_400),
+            ai,
+            history,
+            trigger,
+        )
+
+        self.assertIn("no timestamp", context)
+
+    def test_disabled_age_limit_includes_all(self):
+        history = ChatHistory(100)
+        history.add(1, ChatMessage(1, "Alice", "stale", created_at=0.0))
+
+        trigger = fake_message(2, "@TestBot question")
+        ai = FakeAI("never")
+
+        context = build(
+            fake_settings(context_check_with_ai=False, context_max_age_seconds=0),
+            ai,
+            history,
+            trigger,
+        )
+
+        self.assertIn("stale", context)
 
 
 if __name__ == "__main__":

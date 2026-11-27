@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import bot
 from access import AllowlistStore
+from context import ContextManager
 from history import ChatHistory, ChatMessage
 from prompt_injection import PromptInjectionDetector
 from spam_guard import SpamGuard
@@ -82,24 +83,28 @@ def make_context(
 ):
     store = AllowlistStore(os.path.join(tempfile.mkdtemp(), "allowlist.json"))
     store.load(seed_users=allowed_user_ids, seed_chats=allowed_chat_ids)
+    settings = SimpleNamespace(
+        allowed_user_ids=allowed_user_ids,
+        allowed_chat_ids=allowed_chat_ids,
+        owner_user_id=owner_user_id,
+        require_user_and_chat=require_user_and_chat,
+        reset_chat_types=reset_chat_types,
+        context_check_with_ai=False,
+        context_max_messages=60,
+        context_chunk_size=5,
+        context_max_check_rounds=10,
+        context_max_chars=10_000,
+        context_max_tokens=10_000,
+        context_max_age_seconds=86_400,
+        prompt_injection_strip_context=True,
+    )
     return SimpleNamespace(
         application=SimpleNamespace(
             bot_data={
-                "settings": SimpleNamespace(
-                    allowed_user_ids=allowed_user_ids,
-                    allowed_chat_ids=allowed_chat_ids,
-                    owner_user_id=owner_user_id,
-                    require_user_and_chat=require_user_and_chat,
-                    reset_chat_types=reset_chat_types,
-                    context_check_with_ai=False,
-                    context_max_messages=60,
-                    context_chunk_size=5,
-                    context_max_check_rounds=10,
-                    context_max_chars=10_000,
-                    prompt_injection_strip_context=True,
-                ),
+                "settings": settings,
                 "history": ChatHistory(50),
                 "ai": ai,
+                "context": ContextManager(settings, ai),
                 "chat_locks": {},
                 "spam_guard": SpamGuard(),
                 "allowlist": store,

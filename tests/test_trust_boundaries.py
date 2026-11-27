@@ -142,8 +142,8 @@ class AttributionTests(unittest.TestCase):
 
     def test_transcript_includes_ids(self):
         messages = [
-            ChatMessage(1, "Alice", "first", user_id=1),
-            ChatMessage(2, "Bob", "second", user_id=2),
+            ChatMessage(1, "Alice", "first", user_id=1, created_at=0.0),
+            ChatMessage(2, "Bob", "second", user_id=2, created_at=0.0),
         ]
         self.assertEqual(
             format_transcript(messages, 1000),

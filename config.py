@@ -111,6 +111,8 @@ class Settings:
     context_chunk_size: int
     context_max_check_rounds: int
     context_max_chars: int
+    context_max_tokens: int
+    context_max_age_seconds: int
     history_max_messages: int
     reject_while_busy: bool
     busy_notice_cooldown: float
@@ -165,6 +167,10 @@ class Settings:
             context_chunk_size=_int_env("CONTEXT_CHUNK_SIZE", 12),
             context_max_check_rounds=_int_env("CONTEXT_MAX_CHECK_ROUNDS", 6),
             context_max_chars=_int_env("CONTEXT_MAX_CHARS", 12_000),
+            context_max_tokens=_int_env("CONTEXT_MAX_TOKENS", 2_500),
+            context_max_age_seconds=_int_env(
+                "CONTEXT_MAX_AGE_SECONDS", 86_400, minimum=0
+            ),
             history_max_messages=_int_env("HISTORY_MAX_MESSAGES", 300),
             reject_while_busy=_bool_env("REJECT_WHILE_BUSY", True),
             busy_notice_cooldown=max(0.0, _float_env("BUSY_NOTICE_COOLDOWN", 15.0)),

@@ -93,7 +93,9 @@ through the chat history if the model says more context is needed.
    `INSUFFICIENT`).
 4. It stops at the first `SUFFICIENT` and sends the final answer.
 5. Safety limits stop the search at `CONTEXT_MAX_MESSAGES`,
-   `CONTEXT_MAX_CHARS`, or `CONTEXT_MAX_CHECK_ROUNDS`.
+   `CONTEXT_MAX_TOKENS`, `CONTEXT_MAX_CHARS`, or `CONTEXT_MAX_CHECK_ROUNDS`.
+   Messages older than `CONTEXT_MAX_AGE_SECONDS` are dropped before any context
+   is built.
 
 Set `CONTEXT_CHECK_WITH_AI=false` to skip the extra checks and simply use the
 newest messages.
@@ -219,6 +221,8 @@ All settings live in `.env` (see `.env.example` for comments).
 | `CONTEXT_CHUNK_SIZE` | `12` | Messages added per sufficiency check. |
 | `CONTEXT_MAX_CHECK_ROUNDS` | `6` | Max sufficiency checks per request. |
 | `CONTEXT_MAX_CHARS` | `12000` | Character budget for context. |
+| `CONTEXT_MAX_TOKENS` | `2500` | Coarse token budget for context (~4 chars/token). |
+| `CONTEXT_MAX_AGE_SECONDS` | `86400` | Drop messages older than this many seconds; `0` disables. |
 | `HISTORY_MAX_MESSAGES` | `300` | Messages kept in memory per chat. |
 | `RESET_CHAT_TYPES` | `private` | Comma/space-separated chat types (`private`, `group`, `supergroup`, `channel`) where `/reset` is allowed. |
 | `REJECT_WHILE_BUSY` | `true` | Reject new prompts while a chat is busy. |
@@ -246,6 +250,11 @@ All settings live in `.env` (see `.env.example` for comments).
 - The context mode makes at least one extra AI call for the sufficiency check. On long
   histories that can be a few calls per request; tune the limits or disable the
   check to reduce cost.
+- Context summarization (TS-04) is intentionally **not implemented**: instead of
+  summarizing older messages, the bot bounds context with a recent-message window
+  plus the model-assisted sufficiency check. Precise per-model token counting
+  (TS-05) is likewise deferred — `CONTEXT_MAX_TOKENS` uses a coarse
+  ~4-characters-per-token estimate.
 - Answers are plain text and split automatically at Telegram's 4096-character
   limit.
 - Keep `.env` private. It is already in `.gitignore`.

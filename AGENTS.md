@@ -39,13 +39,14 @@ docker run --rm --env-file .env telegram-ai-bot
 
 | File | Responsibility |
 | --- | --- |
-| `bot.py` | Entry point, update handler, context gathering, answer sending. |
+| `bot.py` | Entry point, update handler, answer sending. |
 | `config.py` | `Settings` frozen dataclass, loaded from `.env` via `Settings.from_env()`. |
 | `access.py` | TS-01: `AllowlistStore`, `authorize()` policy, owner admin command parsing. |
 | `ai_client.py` | `AIClient` wrapper over `openai.AsyncOpenAI`; raises `AIError`. |
+| `context.py` | TS-04: `ContextManager` bounded context assembly (selection, sufficiency loop, transcript rendering). |
 | `history.py` | `ChatHistory` in-memory per-chat ring buffer; `ChatMessage` dataclass. |
 | `spam_guard.py` | `SpamGuard`: busy gating, per-user cooldown, global semaphore. |
-| `utils.py` | `parse_trigger`, `split_message`, `format_transcript`. |
+| `utils.py` | `parse_trigger`, `split_message`, `format_transcript`, `estimate_tokens`. |
 | `tests/` | `unittest` suites mirroring the modules above. |
 
 ## Request flow
@@ -58,13 +59,13 @@ docker run --rm --env-file .env telegram-ai-bot
    `"busy"` / `"cooldown"` rejection. Rejections send at most one notice per
    cooldown window.
 5. Accepted request: recorded to history, then run under a per-chat
-   `asyncio.Lock`. For the context mode, `_build_context` walks history
+   `asyncio.Lock`. For the context mode, `ContextManager.build` walks history
    newest-first, checking sufficiency after each chunk; for `/nc`, no context
    is gathered.
 6. `AIClient.answer` generates the reply; the answer is stored back into history.
 
-Shared singletons (`settings`, `history`, `ai`, `chat_locks`, `spam_guard`) live
-in `application.bot_data`, set up in `main()`.
+Shared singletons (`settings`, `history`, `ai`, `context`, `chat_locks`,
+`spam_guard`) live in `application.bot_data`, set up in `main()`.
 
 ## Concurrency & safety invariants
 

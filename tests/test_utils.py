@@ -1,11 +1,12 @@
 import os
 import sys
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from history import ChatMessage
-from utils import format_transcript, parse_trigger, split_message
+from utils import estimate_tokens, format_transcript, parse_trigger, split_message
 
 
 class ParseTriggerTests(unittest.TestCase):
@@ -97,8 +98,8 @@ class SplitMessageTests(unittest.TestCase):
 class FormatTranscriptTests(unittest.TestCase):
     def test_orders_oldest_first(self):
         messages = [
-            ChatMessage(2, "Bob", "second"),
-            ChatMessage(1, "Alice", "first"),
+            ChatMessage(2, "Bob", "second", created_at=0.0),
+            ChatMessage(1, "Alice", "first", created_at=0.0),
         ]
         self.assertEqual(
             format_transcript(messages, 1000),
@@ -107,11 +108,33 @@ class FormatTranscriptTests(unittest.TestCase):
 
     def test_keeps_newest_when_over_budget(self):
         messages = [
-            ChatMessage(1, "Alice", "old message"),
-            ChatMessage(2, "Bob", "new message"),
+            ChatMessage(1, "Alice", "old message", created_at=0.0),
+            ChatMessage(2, "Bob", "new message", created_at=0.0),
         ]
         text = format_transcript(messages, len("Bob: new message"))
         self.assertEqual(text, "Bob: new message")
+
+    def test_includes_timestamp_when_known(self):
+        created_at = 1_700_000_000.0
+        messages = [ChatMessage(1, "Alice", "hi", created_at=created_at)]
+        expected_stamp = time.strftime("[%Y-%m-%d %H:%M:%S]", time.gmtime(created_at))
+        self.assertEqual(
+            format_transcript(messages, 1000),
+            f"{expected_stamp} Alice: hi",
+        )
+
+    def test_omits_timestamp_when_unknown(self):
+        messages = [ChatMessage(1, "Alice", "hi", created_at=0.0)]
+        self.assertEqual(format_transcript(messages, 1000), "Alice: hi")
+
+    def test_token_budget_drops_older_lines(self):
+        messages = [
+            ChatMessage(1, "Alice", "aaaa aaaa aaaa aaaa", created_at=0.0),
+            ChatMessage(2, "Bob", "bbbb bbbb bbbb bbbb", created_at=0.0),
+        ]
+        line = "Bob: bbbb bbbb bbbb bbbb"
+        text = format_transcript(messages, 1000, max_tokens=estimate_tokens(line))
+        self.assertEqual(text, line)
 
 
 if __name__ == "__main__":

@@ -43,6 +43,7 @@ from access import (
 )
 from ai_client import AIClient, AIError
 from config import Settings
+from context import ContextManager
 from history import ChatHistory, ChatMessage
 from prompt_injection import (
     OUTCOME_BLOCKED,
@@ -50,7 +51,7 @@ from prompt_injection import (
     PromptInjectionDetector,
 )
 from spam_guard import SpamGuard
-from utils import format_transcript, parse_trigger, split_message
+from utils import parse_trigger, split_message
 
 logger = logging.getLogger(__name__)
 
@@ -262,78 +263,6 @@ def _reply_chain(message: Message) -> list[ChatMessage]:
 
 
 # ---------------------------------------------------------------------------
-# Context gathering
-# ---------------------------------------------------------------------------
-
-
-async def _build_context(
-    *,
-    chat_id: int,
-    trigger_message: Message,
-    prompt: str,
-    author: str,
-    user_id: int | None,
-    history: ChatHistory,
-    ai: AIClient,
-    settings: Settings,
-) -> str:
-    candidates = history.before(chat_id, trigger_message.message_id)
-    if len(candidates) > settings.context_max_messages:
-        candidates = candidates[-settings.context_max_messages :]
-
-    selected: dict[int, ChatMessage] = {}
-
-    # A direct reply is strong context; include the whole reply chain first.
-    for message in _reply_chain(trigger_message):
-        selected[message.message_id] = message
-
-    def render() -> str:
-        ordered = [selected[key] for key in sorted(selected)]
-        return format_transcript(ordered, settings.context_max_chars)
-
-    # Without the AI check, just take the most recent messages.
-    if not settings.context_check_with_ai:
-        for message in candidates:
-            selected.setdefault(message.message_id, message)
-        return render()
-
-    async def is_enough() -> bool:
-        context = render()
-        if not context:
-            return False
-        try:
-            return await ai.is_context_sufficient(prompt, author, context, user_id=user_id)
-        except AIError:
-            # If the check fails, stop checking and let the main request try.
-            logger.exception("Context sufficiency check failed; using what we have")
-            return True
-
-    # The reply chain alone may already answer the question.
-    if selected and await is_enough():
-        return render()
-
-    # Otherwise walk backwards from the newest message. After each chunk we
-    # ask the model whether the accumulated context is sufficient.
-    remaining = list(reversed(candidates))  # newest first
-    rounds = 0
-
-    while remaining and rounds < settings.context_max_check_rounds:
-        chunk = remaining[: settings.context_chunk_size]
-        remaining = remaining[settings.context_chunk_size :]
-        for message in chunk:
-            selected.setdefault(message.message_id, message)
-
-        rounds += 1
-        context = render()
-        if len(context) >= settings.context_max_chars:
-            break
-        if await is_enough():
-            break
-
-    return render()
-
-
-# ---------------------------------------------------------------------------
 # Sending answers
 # ---------------------------------------------------------------------------
 
@@ -399,6 +328,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     settings: Settings = context.application.bot_data["settings"]
     history: ChatHistory = context.application.bot_data["history"]
     ai: AIClient = context.application.bot_data["ai"]
+    context_manager: ContextManager = context.application.bot_data["context"]
     chat_locks: dict[int, asyncio.Lock] = context.application.bot_data["chat_locks"]
     guard: SpamGuard = context.application.bot_data["spam_guard"]
     store: AllowlistStore = context.application.bot_data["allowlist"]
@@ -523,15 +453,14 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                     context_text = (
                         None
                         if trigger.mode == "nc" or strip_context
-                        else await _build_context(
+                        else await context_manager.build(
                             chat_id=chat_id,
-                            trigger_message=message,
+                            trigger_message_id=message.message_id,
+                            reply_chain=_reply_chain(message),
                             prompt=prompt,
                             author=author,
                             user_id=user_id,
                             history=history,
-                            ai=ai,
-                            settings=settings,
                         )
                     )
                     # Contain any injection that surfaced from the gathered
@@ -609,6 +538,9 @@ def main() -> None:
     application.bot_data["settings"] = settings
     application.bot_data["history"] = ChatHistory(settings.history_max_messages)
     application.bot_data["ai"] = AIClient(settings)
+    application.bot_data["context"] = ContextManager(
+        settings, application.bot_data["ai"]
+    )
     application.bot_data["chat_locks"] = {}
     application.bot_data["spam_guard"] = SpamGuard(
         reject_while_busy=settings.reject_while_busy,
