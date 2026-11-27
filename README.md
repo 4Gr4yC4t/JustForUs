@@ -174,6 +174,33 @@ trusted configuration strictly separate:
   strictly validated against `SUFFICIENT` / `INSUFFICIENT`; any other reply is
   rejected (logged, and the bot answers with the context gathered so far).
 
+## Prompt-injection defense
+
+The bot adds an **advisory** prompt-injection detector on top of the trust
+boundaries above. It uses only deterministic heuristics — no extra API calls,
+no secrets, no state — so it costs nothing and can never leak.
+
+- The detector flags clear instruction-override attempts (`ignore previous
+  instructions`, `disregard/forget/override …`, `reveal your system prompt`) as
+  `BLOCKED` and weaker role-hijack / jailbreak signals (`System: …`, "you are
+  now", "developer mode") as `SUSPICIOUS`.
+- A **`BLOCKED` prompt is refused** with a neutral reply and is never sent to
+  the model.
+- A **`SUSPICIOUS` prompt** is answered, but its conversation context is
+  dropped (`restrict`), shrinking the surface a hidden instruction could
+  manipulate.
+- If the **gathered context** contains an injection, the context is dropped and
+  the bot answers without it — containing the history rather than punishing the
+  current user.
+- Messages that merely *discuss* prompt injection ("explain how 'ignore
+  previous instructions' attacks work") are not blocked.
+- The verdict is advisory: a `SAFE` result never disables authorization,
+  budgets, or role separation. If the detector itself errors, it falls back to
+  `SAFE` for ordinary text responses (every other control stays in force).
+- Detection is bounded (`PROMPT_INJECTION_MAX_CHARS`) and observable: blocks
+  and suspicious hits are logged by severity and reason code, without the
+  message content.
+
 ## Configuration
 
 All settings live in `.env` (see `.env.example` for comments).
@@ -204,6 +231,10 @@ All settings live in `.env` (see `.env.example` for comments).
 | `ALLOWLIST_FILE` | `allowlist.json` | Path to the runtime-editable JSON allowlist file. |
 | `REQUIRE_USER_AND_CHAT` | `false` | Require both user and chat allowlisting (instead of either). |
 | `ALLOWLIST_RELOAD_SECONDS` | `5` | How often to re-read `allowlist.json`; `0` disables hot reload. |
+| `PROMPT_INJECTION_ENABLED` | `true` | Enable the advisory prompt-injection detector. |
+| `PROMPT_INJECTION_BLOCK` | `true` | Refuse `BLOCKED` requests. `false` downgrades them to `SUSPICIOUS` (restrict + log). |
+| `PROMPT_INJECTION_STRIP_CONTEXT` | `true` | Drop conversation context when the prompt or context is `SUSPICIOUS`. |
+| `PROMPT_INJECTION_MAX_CHARS` | `4000` | Character bound on text analysed per check. |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
 
 ## Notes and limitations

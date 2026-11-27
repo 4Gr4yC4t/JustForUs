@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import bot
 from access import AllowlistStore
 from history import ChatHistory
+from prompt_injection import PromptInjectionDetector
 from spam_guard import SpamGuard
 
 
@@ -94,12 +95,14 @@ def make_context(ai, guard, allowed_user_ids=frozenset({100})):
                     context_chunk_size=5,
                     context_max_check_rounds=10,
                     context_max_chars=10_000,
+                    prompt_injection_strip_context=True,
                 ),
                 "history": ChatHistory(50),
                 "ai": ai,
                 "chat_locks": {},
                 "spam_guard": guard,
                 "allowlist": store,
+                "injection": PromptInjectionDetector(),
             }
         ),
         bot=FakeBot(),

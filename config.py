@@ -123,6 +123,10 @@ class Settings:
     require_user_and_chat: bool
     allowlist_reload_seconds: int
     reset_chat_types: frozenset[str]
+    prompt_injection_enabled: bool
+    prompt_injection_block: bool
+    prompt_injection_strip_context: bool
+    prompt_injection_max_chars: int
     log_level: str
 
     @classmethod
@@ -173,5 +177,11 @@ class Settings:
             require_user_and_chat=_bool_env("REQUIRE_USER_AND_CHAT", False),
             allowlist_reload_seconds=_int_env("ALLOWLIST_RELOAD_SECONDS", 5, minimum=0),
             reset_chat_types=_str_set_env("RESET_CHAT_TYPES", frozenset({"private"})),
+            prompt_injection_enabled=_bool_env("PROMPT_INJECTION_ENABLED", True),
+            prompt_injection_block=_bool_env("PROMPT_INJECTION_BLOCK", True),
+            prompt_injection_strip_context=_bool_env(
+                "PROMPT_INJECTION_STRIP_CONTEXT", True
+            ),
+            prompt_injection_max_chars=_int_env("PROMPT_INJECTION_MAX_CHARS", 4000),
             log_level=_env("LOG_LEVEL", "INFO").upper(),
         )

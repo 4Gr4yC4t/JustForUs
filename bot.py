@@ -44,6 +44,11 @@ from access import (
 from ai_client import AIClient, AIError
 from config import Settings
 from history import ChatHistory, ChatMessage
+from prompt_injection import (
+    OUTCOME_BLOCKED,
+    OUTCOME_SUSPICIOUS,
+    PromptInjectionDetector,
+)
 from spam_guard import SpamGuard
 from utils import format_transcript, parse_trigger, split_message
 
@@ -52,6 +57,7 @@ logger = logging.getLogger(__name__)
 MAX_REPLY_CHAIN_DEPTH = 20
 BUSY_NOTICE = "⏳ Still working on the previous request. Please wait."
 COOLDOWN_NOTICE = "⏳ Please wait a few seconds before sending another request."
+INJECTION_REFUSAL = "I can't help with that request."
 
 
 # ---------------------------------------------------------------------------
@@ -463,6 +469,36 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         )
         return
 
+    # Prompt-injection screening (advisory). Run before reserving a spam slot so
+    # a blocked request costs nothing. A BLOCKED verdict refuses the request; a
+    # SUSPICIOUS verdict strips the conversation context (restrict) instead of
+    # dropping the whole request.
+    injection: PromptInjectionDetector = context.application.bot_data["injection"]
+    prompt_verdict = injection.analyze(prompt)
+    if prompt_verdict.outcome == OUTCOME_BLOCKED:
+        logger.warning(
+            "Prompt injection blocked (severity=%s reason=%s) user=%s chat=%s",
+            prompt_verdict.severity,
+            prompt_verdict.reason_code,
+            user_id,
+            chat_id,
+        )
+        await message.reply_text(INJECTION_REFUSAL)
+        return
+
+    strip_context = (
+        prompt_verdict.outcome == OUTCOME_SUSPICIOUS
+        and settings.prompt_injection_strip_context
+    )
+    if prompt_verdict.outcome == OUTCOME_SUSPICIOUS:
+        logger.info(
+            "Prompt injection suspicious (severity=%s reason=%s) user=%s chat=%s",
+            prompt_verdict.severity,
+            prompt_verdict.reason_code,
+            user_id,
+            chat_id,
+        )
+
     rejection = guard.try_begin(chat_id, user_id)
     if rejection is not None:
         notice = BUSY_NOTICE if rejection == "busy" else COOLDOWN_NOTICE
@@ -486,7 +522,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                 async with guard.semaphore:
                     context_text = (
                         None
-                        if trigger.mode == "nc"
+                        if trigger.mode == "nc" or strip_context
                         else await _build_context(
                             chat_id=chat_id,
                             trigger_message=message,
@@ -498,6 +534,23 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                             settings=settings,
                         )
                     )
+                    # Contain any injection that surfaced from the gathered
+                    # context by dropping it (answer without context instead).
+                    if context_text:
+                        context_verdict = injection.analyze(context_text)
+                        if (
+                            context_verdict.outcome
+                            in (OUTCOME_BLOCKED, OUTCOME_SUSPICIOUS)
+                            and settings.prompt_injection_strip_context
+                        ):
+                            logger.info(
+                                "Prompt injection in context (severity=%s reason=%s); "
+                                "stripping context chat=%s",
+                                context_verdict.severity,
+                                context_verdict.reason_code,
+                                chat_id,
+                            )
+                            context_text = None
                     answer = await ai.answer(
                         prompt, author, context=context_text, user_id=user_id
                     )
@@ -562,6 +615,11 @@ def main() -> None:
         busy_notice_cooldown=settings.busy_notice_cooldown,
         user_cooldown_seconds=settings.user_cooldown_seconds,
         max_concurrent_requests=settings.max_concurrent_requests,
+    )
+    application.bot_data["injection"] = PromptInjectionDetector(
+        enabled=settings.prompt_injection_enabled,
+        block=settings.prompt_injection_block,
+        max_chars=settings.prompt_injection_max_chars,
     )
 
     store = AllowlistStore(settings.allowlist_file)
