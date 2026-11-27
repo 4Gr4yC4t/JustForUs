@@ -7,6 +7,7 @@ import logging
 from openai import AsyncOpenAI
 
 from config import Settings
+from token_budget import TokenCounter, truncate_context_to_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -49,14 +50,61 @@ class AIError(RuntimeError):
 class AIClient:
     def __init__(self, settings: Settings) -> None:
         self._model = settings.ai_model
-        self._system_prompt = settings.ai_system_prompt
+        self._system_content = f"{settings.ai_system_prompt}\n\n{PLAIN_TEXT_INSTRUCTION}"
         self._max_tokens = settings.ai_max_tokens
+        self._max_input_tokens = settings.ai_max_input_tokens
+        self._input_token_reserve = settings.input_token_reserve
         self._temperature = settings.ai_temperature
+        self._counter = TokenCounter(
+            backend=settings.token_counter_backend,
+            chars_per_token=settings.estimate_chars_per_token,
+        )
         self._client = AsyncOpenAI(
             api_key=settings.ai_api_key,
             base_url=settings.ai_base_url,
-            timeout=60.0,
+            timeout=settings.ai_max_generation_seconds,
             max_retries=2,
+        )
+
+    def count_input_tokens(self, messages: list[dict[str, str]]) -> int:
+        """Count the complete input for a message list (TS-05 adapter interface)."""
+        return self._counter.count_messages(messages)
+
+    @staticmethod
+    def _log_usage(response: object) -> None:
+        """Record provider-reported usage without logging message content."""
+        usage = getattr(response, "usage", None)
+        if usage is None:
+            logger.info("AI usage not reported by provider")
+            return
+        logger.info(
+            "AI usage: prompt_tokens=%s completion_tokens=%s total_tokens=%s",
+            getattr(usage, "prompt_tokens", None),
+            getattr(usage, "completion_tokens", None),
+            getattr(usage, "total_tokens", None),
+        )
+
+    def _build_user_content(self, prompt: str, who: str, context: str | None) -> str:
+        """Render the single user message for a request.
+
+        ``context=None`` means a no-context (``/nc``) request; a string means a
+        context-mode request (possibly empty).
+        """
+        if context is None:
+            return (
+                "Answer the current message directly. "
+                "Do not assume any earlier conversation context.\n\n"
+                f"Current message from {who}:\n{prompt}"
+            )
+        if context.strip():
+            return (
+                "Conversation context (oldest to newest):\n"
+                f"{context}\n\n"
+                f"Current message from {who}:\n{prompt}"
+            )
+        return (
+            "No earlier conversation messages were available.\n\n"
+            f"Current message from {who}:\n{prompt}"
         )
 
     async def _chat(
@@ -76,6 +124,8 @@ class AIClient:
         except Exception as exc:
             logger.exception("AI API request failed")
             raise AIError(str(exc)) from exc
+
+        self._log_usage(response)
 
         if not response.choices:
             raise AIError("The AI API returned no choices.")
@@ -97,34 +147,44 @@ class AIClient:
 
         ``context=None`` means this is a no-context (``/nc``) request.
         A string (possibly empty) means this is a context-mode request.
+
+        The conversation context is bounded to the configured input token budget
+        (TS-05): mandatory instructions and a fixed reserve are subtracted first,
+        and the oldest context lines are dropped until the rest fits.
         """
         who = _who(author, user_id)
-        if context is None:
-            user_content = (
-                "Answer the current message directly. "
-                "Do not assume any earlier conversation context.\n\n"
-                f"Current message from {who}:\n{prompt}"
+
+        if context is not None:
+            # Reserve capacity for the mandatory system instruction, the fixed
+            # user wrapper, and provider overhead, then bound the context to the
+            # remainder. The "x" placeholder forces the context-mode wrapper so
+            # the fixed part is measured at (or slightly above) its real size.
+            mandatory = self._counter.count_messages(
+                [
+                    {"role": "system", "content": self._system_content},
+                    {"role": "user", "content": self._build_user_content(prompt, who, "x")},
+                ]
             )
-        elif context.strip():
-            user_content = (
-                "Conversation context (oldest to newest):\n"
-                f"{context}\n\n"
-                f"Current message from {who}:\n{prompt}"
-            )
-        else:
-            user_content = (
-                "No earlier conversation messages were available.\n\n"
-                f"Current message from {who}:\n{prompt}"
-            )
+            budget = self._max_input_tokens - self._input_token_reserve - mandatory
+            if budget < 0:
+                raise AIError(
+                    "Input token budget is smaller than the mandatory instructions "
+                    f"and overhead ({mandatory + self._input_token_reserve} "
+                    f"> {self._max_input_tokens})."
+                )
+            context = truncate_context_to_tokens(context, budget, self._counter)
+
+        messages = [
+            {"role": "system", "content": self._system_content},
+            {"role": "user", "content": self._build_user_content(prompt, who, context)},
+        ]
+
+        # Defensive backstop: never send more input than the configured budget.
+        if self._counter.count_messages(messages) > self._max_input_tokens:
+            raise AIError("Input exceeds the configured token budget after truncation.")
 
         return await self._chat(
-            [
-                {
-                    "role": "system",
-                    "content": f"{self._system_prompt}\n\n{PLAIN_TEXT_INSTRUCTION}",
-                },
-                {"role": "user", "content": user_content},
-            ],
+            messages,
             max_tokens=self._max_tokens,
             temperature=self._temperature,
         )

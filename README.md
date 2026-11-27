@@ -215,6 +215,11 @@ All settings live in `.env` (see `.env.example` for comments).
 | `AI_MODEL` | `gpt-4o-mini` | Model name. |
 | `AI_SYSTEM_PROMPT` | helpful group assistant | Base system prompt. |
 | `AI_MAX_TOKENS` | `1024` | Max tokens per answer. |
+| `AI_MAX_INPUT_TOKENS` | `12000` | Hard ceiling on total input tokens (system + prompt + context). |
+| `AI_MAX_GENERATION_SECONDS` | `60` | Per-request timeout; generation is aborted after this. |
+| `INPUT_TOKEN_RESERVE` | `500` | Tokens reserved for the mandatory system instruction and provider overhead. |
+| `TOKEN_COUNTER_BACKEND` | `auto` | `auto` / `tiktoken` / `chars` input token counting backend. |
+| `ESTIMATE_CHARS_PER_TOKEN` | `4` | Characters-per-token ratio for the dependency-free estimate. |
 | `AI_TEMPERATURE` | `0.7` | Sampling temperature. |
 | `CONTEXT_CHECK_WITH_AI` | `true` | Ask the model whether context is sufficient. |
 | `CONTEXT_MAX_MESSAGES` | `60` | Max previous messages considered by the context mode. |
@@ -252,9 +257,14 @@ All settings live in `.env` (see `.env.example` for comments).
   check to reduce cost.
 - Context summarization (TS-04) is intentionally **not implemented**: instead of
   summarizing older messages, the bot bounds context with a recent-message window
-  plus the model-assisted sufficiency check. Precise per-model token counting
-  (TS-05) is likewise deferred — `CONTEXT_MAX_TOKENS` uses a coarse
-  ~4-characters-per-token estimate.
+  plus the model-assisted sufficiency check.
+- Input and output token budgets (TS-05) are enforced in application code. The
+  output budget is the provider-side `AI_MAX_TOKENS`; the input budget
+  (`AI_MAX_INPUT_TOKENS`) is enforced by reserving room for the mandatory system
+  instruction and truncating the oldest context lines before generation. Input
+  token counting prefers `tiktoken` when it is installed and otherwise uses a
+  conservative `ESTIMATE_CHARS_PER_TOKEN` estimate, so the bot never depends on a
+  single tokenizer (important for locally hosted models whose tokenizer differs).
 - Answers are plain text and split automatically at Telegram's 4096-character
   limit.
 - Keep `.env` private. It is already in `.gitignore`.

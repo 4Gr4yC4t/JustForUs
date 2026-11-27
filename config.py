@@ -105,6 +105,11 @@ class Settings:
     ai_model: str
     ai_system_prompt: str
     ai_max_tokens: int
+    ai_max_input_tokens: int
+    ai_max_generation_seconds: float
+    input_token_reserve: int
+    token_counter_backend: str
+    estimate_chars_per_token: int
     ai_temperature: float
     context_check_with_ai: bool
     context_max_messages: int
@@ -161,6 +166,13 @@ class Settings:
             ai_model=_env("AI_MODEL") or "gpt-4o-mini",
             ai_system_prompt=_env("AI_SYSTEM_PROMPT") or default_prompt,
             ai_max_tokens=_int_env("AI_MAX_TOKENS", 1024),
+            ai_max_input_tokens=_int_env("AI_MAX_INPUT_TOKENS", 12_000),
+            ai_max_generation_seconds=max(
+                1.0, _float_env("AI_MAX_GENERATION_SECONDS", 60.0)
+            ),
+            input_token_reserve=_int_env("INPUT_TOKEN_RESERVE", 500, minimum=0),
+            token_counter_backend=_env("TOKEN_COUNTER_BACKEND", "auto").lower(),
+            estimate_chars_per_token=_int_env("ESTIMATE_CHARS_PER_TOKEN", 4),
             ai_temperature=_float_env("AI_TEMPERATURE", 0.7),
             context_check_with_ai=_bool_env("CONTEXT_CHECK_WITH_AI", True),
             context_max_messages=_int_env("CONTEXT_MAX_MESSAGES", 60),
