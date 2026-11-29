@@ -146,6 +146,46 @@ Key properties:
 - Rejections send a clear, non-sensitive notice (with a retry hint where
   applicable) and never invoke the model.
 
+## Financial budget
+
+The bot can enforce monetary budgets at the same three levels (user / chat /
+global) using pricing you configure per model:
+
+- **Pricing** (`AI_INPUT_PRICE_PER_MTOK`, `AI_OUTPUT_PRICE_PER_MTOK`,
+  `AI_CACHED_INPUT_PRICE_PER_MTOK`) is expressed in currency units per million
+  tokens, and is versioned (`PRICING_VERSION`) with an `AI_PROVIDER` label.
+- **Budgets** (`BUDGET_USER`, `BUDGET_CHAT`, `BUDGET_GLOBAL`) are fixed
+  allowances; `0` disables a scope. They are **not** time-reset automatically —
+  reset them with the owner-only `/budget reset` command.
+- Before each model call the bot **reserves** the worst-case cost (exact input
+  tokens × input price + `AI_MAX_TOKENS` × output price). If the reservation
+  would exceed the budget at any scope, the request is **rejected before the
+  model is called** with a neutral notice.
+- After the call the reservation is **reconciled** against the provider-reported
+  usage (including cached-input tokens at the lower rate) and the unused portion
+  is released. If the provider does not report usage, the full reservation is
+  charged — a conservative policy so missing data never under-bills.
+- Reservations are atomic, so concurrent requests cannot overspend a shared
+  budget.
+- The owner can inspect the global budget with `/budget status` and reset it with
+  `/budget reset`. User/chat balances are never shown, so one user's financial
+  data is not exposed to another.
+
+Notes and limitations:
+
+- Pricing and budgets are configured for the single model in `AI_MODEL`; the bot
+  does not maintain a built-in multi-model price table (set the three
+  `AI_*_PRICE_PER_MTOK` values for whatever model you run).
+- **Owner- vs user-provided credentials (TS-07 requirement 6) do not apply**:
+  the bot uses one deployment-level `AI_API_KEY` and has no per-user credential
+  feature.
+- **Local models (TS-07 requirement 11)**: prices are in an abstract unit, so you
+  can set a synthetic price to model local compute cost. Leaving all prices at
+  `0` (with the token quotas from the rate-limit section) effectively disables
+  monetary enforcement for a local model.
+- Price and budget state is **in memory** and resets on restart, matching the
+  no-database philosophy.
+
 ## Authorization
 
 By default the bot **denies everyone**: nobody can use it until you list their
@@ -173,6 +213,7 @@ The owner (numeric ID in `OWNER_USER_ID`) can manage entries from Telegram:
 /list                   show current entries (owner only)
 /reload                 re-read allowlist.json (for edits made outside the bot)
 /ratelimit on|off|status pause / resume / inspect the emergency shutdown (owner only)
+/budget status|reset     inspect the global budget / reset all budgets (owner only)
 ```
 
 - Unauthorized triggers are silently ignored. Their ordinary chat messages are
@@ -275,6 +316,14 @@ All settings live in `.env` (see `.env.example` for comments).
 | `RATE_LIMIT_GLOBAL_DAILY_TOKENS` | `0` | Daily token budget for the whole bot; `0` disables. |
 | `RATE_LIMIT_TIMEZONE` | `UTC` | IANA timezone for daily-quota reset. |
 | `RATE_LIMIT_EXEMPT_OWNER` | `true` | Owner bypasses user/chat rate limits (never global). |
+| `AI_PROVIDER` | `default` | Label for the pricing record (logging/audit). |
+| `PRICING_VERSION` | `1` | Version tag for the pricing configuration. |
+| `AI_INPUT_PRICE_PER_MTOK` | `0.15` | Price per million input tokens. |
+| `AI_OUTPUT_PRICE_PER_MTOK` | `0.60` | Price per million output tokens. |
+| `AI_CACHED_INPUT_PRICE_PER_MTOK` | `0` | Price per million cached input tokens; falls back to the input price. |
+| `BUDGET_USER` | `0` | Per-user monetary budget; `0` disables. |
+| `BUDGET_CHAT` | `0` | Per-chat monetary budget; `0` disables. |
+| `BUDGET_GLOBAL` | `0` | Global monetary budget; `0` disables. |
 | `ALLOWED_USER_IDS` | *(empty)* | Comma/space-separated user IDs allowed to use the bot. Seeds `allowlist.json` on first run. |
 | `ALLOWED_CHAT_IDS` | *(empty)* | Comma/space-separated chat IDs allowed to use the bot (groups are negative). Seeds `allowlist.json` on first run. |
 | `OWNER_USER_ID` | *(empty)* | Numeric owner ID; bypasses allowlists and can use admin commands. |

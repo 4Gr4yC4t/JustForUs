@@ -44,7 +44,7 @@ class CaptureClient(AIClient):
         self._responses = list(responses)
         self.calls = []
 
-    async def _chat(self, messages, *, max_tokens, temperature):
+    async def _chat(self, messages, *, max_tokens, temperature, user_id=None, chat_id=None):
         self.calls.append(
             {"messages": messages, "max_tokens": max_tokens, "temperature": temperature}
         )

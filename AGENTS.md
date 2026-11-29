@@ -47,6 +47,7 @@ docker run --rm --env-file .env telegram-ai-bot
 | `history.py` | `ChatHistory` in-memory per-chat ring buffer; `ChatMessage` dataclass. |
 | `spam_guard.py` | `SpamGuard`: busy gating, per-user cooldown, global semaphore. |
 | `rate_limit.py` | TS-06: `RateLimiter` (request frequency, per-user concurrency, daily token quotas, emergency shutdown). |
+| `finance.py` | TS-07: `Pricing`, `FinancialBudget` (atomic cost reservation/reconciliation), `BudgetExceeded`. |
 | `utils.py` | `parse_trigger`, `split_message`, `format_transcript`, `estimate_tokens`. |
 | `tests/` | `unittest` suites mirroring the modules above. |
 
@@ -69,9 +70,14 @@ docker run --rm --env-file .env telegram-ai-bot
    `RateLimiter.account` debits actual token usage (the sufficiency checks
    included).
 7. `AIClient.answer` generates the reply; the answer is stored back into history.
+   Before each model call (sufficiency checks included), `AIClient._chat`
+   reserves the worst-case cost against the `FinancialBudget` and reconciles it
+   against actual usage afterwards, raising `BudgetExceeded` (handled in
+   `bot.py` with a neutral notice) when the budget cannot fit.
 
 Shared singletons (`settings`, `history`, `ai`, `context`, `chat_locks`,
-`spam_guard`) live in `application.bot_data`, set up in `main()`.
+`spam_guard`, `rate_limiter`, `budget`) live in `application.bot_data`, set up
+in `main()`.
 
 ## Concurrency & safety invariants
 

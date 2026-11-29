@@ -18,6 +18,7 @@ import bot
 from access import AllowlistStore
 from ai_client import TokenUsage
 from context import ContextManager
+from finance import FinancialBudget, Pricing
 from history import ChatHistory, ChatMessage
 from prompt_injection import (
     ACTION_ALLOW,
@@ -146,12 +147,12 @@ class RecordingAI:
         self.calls = 0
         self.last_context = None
 
-    async def answer(self, prompt, author, *, context, user_id=None):
+    async def answer(self, prompt, author, *, context, user_id=None, chat_id=None):
         self.calls += 1
         self.last_context = context
         return "fake answer", TokenUsage()
 
-    async def is_context_sufficient(self, question, author, context, *, user_id=None):
+    async def is_context_sufficient(self, question, author, context, *, user_id=None, chat_id=None):
         return True, TokenUsage()
 
 
@@ -228,6 +229,7 @@ def make_context(ai, *, strip_context=True):
                 "chat_locks": {},
                 "spam_guard": SpamGuard(),
                 "rate_limiter": RateLimiter(user_max_concurrent=0),
+                "budget": FinancialBudget(Pricing()),
                 "allowlist": store,
                 "injection": PromptInjectionDetector(),
             }

@@ -126,6 +126,14 @@ class Settings:
     token_counter_backend: str
     estimate_chars_per_token: int
     ai_temperature: float
+    ai_provider: str
+    pricing_version: str
+    ai_input_price_per_mtok: float
+    ai_output_price_per_mtok: float
+    ai_cached_input_price_per_mtok: float
+    budget_user: float
+    budget_chat: float
+    budget_global: float
     context_check_with_ai: bool
     context_max_messages: int
     context_chunk_size: int
@@ -198,6 +206,20 @@ class Settings:
             token_counter_backend=_env("TOKEN_COUNTER_BACKEND", "auto").lower(),
             estimate_chars_per_token=_int_env("ESTIMATE_CHARS_PER_TOKEN", 4),
             ai_temperature=_float_env("AI_TEMPERATURE", 0.7),
+            ai_provider=_env("AI_PROVIDER") or "default",
+            pricing_version=_env("PRICING_VERSION") or "1",
+            ai_input_price_per_mtok=max(
+                0.0, _float_env("AI_INPUT_PRICE_PER_MTOK", 0.15)
+            ),
+            ai_output_price_per_mtok=max(
+                0.0, _float_env("AI_OUTPUT_PRICE_PER_MTOK", 0.60)
+            ),
+            ai_cached_input_price_per_mtok=max(
+                0.0, _float_env("AI_CACHED_INPUT_PRICE_PER_MTOK", 0.0)
+            ),
+            budget_user=_float_env("BUDGET_USER", 0.0),
+            budget_chat=_float_env("BUDGET_CHAT", 0.0),
+            budget_global=_float_env("BUDGET_GLOBAL", 0.0),
             context_check_with_ai=_bool_env("CONTEXT_CHECK_WITH_AI", True),
             context_max_messages=_int_env("CONTEXT_MAX_MESSAGES", 60),
             context_chunk_size=_int_env("CONTEXT_CHUNK_SIZE", 12),

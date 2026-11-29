@@ -11,6 +11,7 @@ import bot
 from access import AllowlistStore
 from ai_client import TokenUsage
 from context import ContextManager
+from finance import FinancialBudget, Pricing
 from history import ChatHistory, ChatMessage
 from prompt_injection import PromptInjectionDetector
 from rate_limit import RateLimiter
@@ -21,11 +22,11 @@ class FakeAI:
     def __init__(self):
         self.calls = 0
 
-    async def answer(self, prompt, author, *, context, user_id=None):
+    async def answer(self, prompt, author, *, context, user_id=None, chat_id=None):
         self.calls += 1
         return "fake answer", TokenUsage()
 
-    async def is_context_sufficient(self, question, author, context, *, user_id=None):
+    async def is_context_sufficient(self, question, author, context, *, user_id=None, chat_id=None):
         return True, TokenUsage()
 
 
@@ -110,6 +111,7 @@ def make_context(
                 "chat_locks": {},
                 "spam_guard": SpamGuard(),
                 "rate_limiter": RateLimiter(user_max_concurrent=0),
+                "budget": FinancialBudget(Pricing()),
                 "allowlist": store,
                 "injection": PromptInjectionDetector(),
             }

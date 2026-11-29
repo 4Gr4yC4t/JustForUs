@@ -13,6 +13,7 @@ import bot
 from access import AllowlistStore
 from ai_client import TokenUsage
 from context import ContextManager
+from finance import FinancialBudget, Pricing
 from history import ChatHistory
 from prompt_injection import PromptInjectionDetector
 from rate_limit import RateLimiter
@@ -23,12 +24,12 @@ class FakeAI:
     def __init__(self):
         self.calls = 0
 
-    async def answer(self, prompt, author, *, context, user_id=None):
+    async def answer(self, prompt, author, *, context, user_id=None, chat_id=None):
         self.calls += 1
         # 10 input + 5 output = 15 tokens per answer.
         return "fake answer", TokenUsage(input_tokens=10, output_tokens=5)
 
-    async def is_context_sufficient(self, question, author, context, *, user_id=None):
+    async def is_context_sufficient(self, question, author, context, *, user_id=None, chat_id=None):
         return True, TokenUsage()
 
 
@@ -96,6 +97,7 @@ def make_context(ai, rate_limiter):
                 # Cooldown disabled so the tests isolate rate limiting.
                 "spam_guard": SpamGuard(user_cooldown_seconds=0.0),
                 "rate_limiter": rate_limiter,
+                "budget": FinancialBudget(Pricing()),
                 "allowlist": store,
                 "injection": PromptInjectionDetector(),
             }

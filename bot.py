@@ -44,6 +44,7 @@ from access import (
 from ai_client import AIClient, AIError, ZERO_USAGE
 from config import Settings
 from context import ContextManager
+from finance import BudgetExceeded, FinancialBudget, Pricing
 from history import ChatHistory, ChatMessage
 from prompt_injection import (
     OUTCOME_BLOCKED,
@@ -65,6 +66,7 @@ BUSY_NOTICE = "⏳ Still working on the previous request. Please wait."
 COOLDOWN_NOTICE = "⏳ Please wait a few seconds before sending another request."
 RATE_LIMIT_NOTICE = "⏳ Rate limit reached. Please try again later."
 EMERGENCY_SHUTDOWN_NOTICE = "🛑 The bot is temporarily paused by the owner."
+BUDGET_NOTICE = "💳 The budget for this request has been reached. Please try again later."
 INJECTION_REFUSAL = "I can't help with that request."
 
 
@@ -170,6 +172,7 @@ async def _handle_admin_command(
     store: AllowlistStore,
     owner_id: int | None,
     rate_limiter: RateLimiter,
+    budget: FinancialBudget,
 ) -> None:
     """Execute an owner-only admin command, silently ignoring non-owners."""
     decision = authorize(
@@ -202,6 +205,23 @@ async def _handle_admin_command(
         state = "on" if rate_limiter.emergency_shutdown else "off"
         await message.reply_text(f"Rate-limit emergency shutdown is {state}.")
         logger.info("audit ratelimit_status by=%s state=%s", actor, state)
+        return
+
+    if cmd.action == "budget_status":
+        status = budget.global_status()
+        if status.unlimited:
+            await message.reply_text("ℹ️ No global budget configured (unlimited).")
+        else:
+            await message.reply_text(
+                f"💳 Budget: {status.spent:.4f} spent, "
+                f"{status.available:.4f} remaining (limit {status.limit:.4f})."
+            )
+        logger.info("audit budget_status by=%s", actor)
+        return
+    if cmd.action == "budget_reset":
+        budget.reset()
+        await message.reply_text("🔄 Budgets reset.")
+        logger.info("audit budget_reset by=%s", actor)
         return
 
     if cmd.action == "list":
@@ -368,6 +388,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     chat_locks: dict[int, asyncio.Lock] = context.application.bot_data["chat_locks"]
     guard: SpamGuard = context.application.bot_data["spam_guard"]
     rate_limiter: RateLimiter = context.application.bot_data["rate_limiter"]
+    budget: FinancialBudget = context.application.bot_data["budget"]
     store: AllowlistStore = context.application.bot_data["allowlist"]
 
     user_id = _user_id(message)
@@ -377,7 +398,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     admin_cmd = parse_admin_command(text, context.bot.username)
     if admin_cmd is not None:
         await _handle_admin_command(
-            message, admin_cmd, store, settings.owner_user_id, rate_limiter
+            message, admin_cmd, store, settings.owner_user_id, rate_limiter, budget
         )
         return
 
@@ -542,7 +563,11 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                             )
                             context_text = None
                     answer, answer_usage = await ai.answer(
-                        prompt, author, context=context_text, user_id=user_id
+                        prompt,
+                        author,
+                        context=context_text,
+                        user_id=user_id,
+                        chat_id=chat_id,
                     )
                     total_usage = total_usage + answer_usage
                     rate_limiter.account(
@@ -551,6 +576,12 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                         input_tokens=total_usage.input_tokens,
                         output_tokens=total_usage.output_tokens,
                     )
+            except BudgetExceeded:
+                logger.info(
+                    "Budget exhausted user=%s chat=%s", user_id, chat_id
+                )
+                await message.reply_text(BUDGET_NOTICE)
+                return
             except AIError:
                 logger.exception("AI request failed")
                 await message.reply_text(
@@ -606,7 +637,23 @@ def main() -> None:
 
     application.bot_data["settings"] = settings
     application.bot_data["history"] = ChatHistory(settings.history_max_messages)
-    application.bot_data["ai"] = AIClient(settings)
+
+    pricing = Pricing(
+        model=settings.ai_model,
+        provider=settings.ai_provider,
+        version=settings.pricing_version,
+        input_per_mtok=settings.ai_input_price_per_mtok,
+        output_per_mtok=settings.ai_output_price_per_mtok,
+        cached_input_per_mtok=settings.ai_cached_input_price_per_mtok,
+    )
+    budget = FinancialBudget(
+        pricing,
+        user_limit=settings.budget_user,
+        chat_limit=settings.budget_chat,
+        global_limit=settings.budget_global,
+    )
+    application.bot_data["budget"] = budget
+    application.bot_data["ai"] = AIClient(settings, budget=budget)
     application.bot_data["context"] = ContextManager(
         settings, application.bot_data["ai"]
     )

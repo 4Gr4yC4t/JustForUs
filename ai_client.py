@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from openai import AsyncOpenAI
 
 from config import Settings
+from finance import BudgetExceeded, FinancialBudget
 from token_budget import TokenCounter, truncate_context_to_tokens
 
 logger = logging.getLogger(__name__)
@@ -15,10 +16,15 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class TokenUsage:
-    """Token counts for one generation, tracked separately per TS-06."""
+    """Token counts for one generation, tracked separately per TS-06/TS-07.
+
+    ``cached_input_tokens`` is a subset of ``input_tokens`` billed at a lower
+    rate by providers that cache prompts; it does not change ``total``.
+    """
 
     input_tokens: int = 0
     output_tokens: int = 0
+    cached_input_tokens: int = 0
 
     @property
     def total(self) -> int:
@@ -30,6 +36,7 @@ class TokenUsage:
         return TokenUsage(
             self.input_tokens + other.input_tokens,
             self.output_tokens + other.output_tokens,
+            self.cached_input_tokens + other.cached_input_tokens,
         )
 
 
@@ -72,7 +79,9 @@ class AIError(RuntimeError):
 
 
 class AIClient:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self, settings: Settings, *, budget: FinancialBudget | None = None
+    ) -> None:
         self._model = settings.ai_model
         self._system_content = f"{settings.ai_system_prompt}\n\n{PLAIN_TEXT_INSTRUCTION}"
         self._max_tokens = settings.ai_max_tokens
@@ -83,6 +92,7 @@ class AIClient:
             backend=settings.token_counter_backend,
             chars_per_token=settings.estimate_chars_per_token,
         )
+        self._budget = budget
         self._client = AsyncOpenAI(
             api_key=settings.ai_api_key,
             base_url=settings.ai_base_url,
@@ -110,23 +120,40 @@ class AIClient:
 
     def _extract_usage(
         self, response: object, messages: list[dict[str, str]], content: str
-    ) -> TokenUsage:
-        """Return the provider-reported usage, or a conservative estimate.
+    ) -> tuple[TokenUsage, bool]:
+        """Return ``(usage, reported)`` for one generation.
 
-        Providers vary in whether they report token counts, so when the numbers
-        are absent we fall back to the :class:`TokenCounter` estimate rather than
-        silently reporting zero (which would under-count daily quotas).
+        ``reported`` is ``True`` when the provider supplied real token counts,
+        and ``False`` when we had to fall back to the :class:`TokenCounter`
+        estimate (used by TS-07's conservative reconciliation policy).
         """
         usage = getattr(response, "usage", None)
         if usage is not None:
             prompt = getattr(usage, "prompt_tokens", None)
             completion = getattr(usage, "completion_tokens", None)
             if isinstance(prompt, int) and isinstance(completion, int):
-                return TokenUsage(input_tokens=prompt, output_tokens=completion)
-        return TokenUsage(
-            input_tokens=self._counter.count_messages(messages),
-            output_tokens=self._counter.count_tokens(content),
+                return (
+                    TokenUsage(
+                        input_tokens=prompt,
+                        output_tokens=completion,
+                        cached_input_tokens=self._cached_tokens(usage),
+                    ),
+                    True,
+                )
+        return (
+            TokenUsage(
+                input_tokens=self._counter.count_messages(messages),
+                output_tokens=self._counter.count_tokens(content),
+            ),
+            False,
         )
+
+    @staticmethod
+    def _cached_tokens(usage: object) -> int:
+        """Read cached input tokens from ``usage.prompt_tokens_details`` if present."""
+        details = getattr(usage, "prompt_tokens_details", None)
+        cached = getattr(details, "cached_tokens", None)
+        return cached if isinstance(cached, int) and cached >= 0 else 0
 
     def _build_user_content(self, prompt: str, who: str, context: str | None) -> str:
         """Render the single user message for a request.
@@ -157,28 +184,60 @@ class AIClient:
         *,
         max_tokens: int,
         temperature: float,
+        user_id: int | None = None,
+        chat_id: int | None = None,
     ) -> tuple[str, TokenUsage]:
-        try:
-            response = await self._client.chat.completions.create(
-                model=self._model,
-                messages=messages,
-                max_tokens=max_tokens,
-                temperature=temperature,
+        budget = self._budget
+        estimated_cost = 0.0
+        if budget is not None:
+            # Reserve the worst-case cost up front (exact input, max output).
+            estimated_cost = budget.pricing.cost(
+                input_tokens=self._counter.count_messages(messages),
+                output_tokens=max_tokens,
             )
-        except Exception as exc:
-            logger.exception("AI API request failed")
-            raise AIError(str(exc)) from exc
+            if not budget.reserve(user_id, chat_id, estimated_cost):
+                raise BudgetExceeded("The configured budget would be exceeded.")
 
-        if not response.choices:
-            raise AIError("The AI API returned no choices.")
+        reconciled = False
+        try:
+            try:
+                response = await self._client.chat.completions.create(
+                    model=self._model,
+                    messages=messages,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                )
+            except Exception as exc:
+                logger.exception("AI API request failed")
+                raise AIError(str(exc)) from exc
 
-        content = response.choices[0].message.content
-        if not content:
-            raise AIError("The AI API returned an empty answer.")
+            if not response.choices:
+                raise AIError("The AI API returned no choices.")
 
-        usage = self._extract_usage(response, messages, content)
-        self._log_usage(response)
-        return content.strip(), usage
+            content = response.choices[0].message.content
+            if not content:
+                raise AIError("The AI API returned an empty answer.")
+
+            usage, reported = self._extract_usage(response, messages, content)
+            if budget is not None:
+                # Reconcile against actual usage. When the provider did not
+                # report usage, charge the full reservation (conservative).
+                actual_cost = (
+                    budget.pricing.cost(
+                        input_tokens=usage.input_tokens,
+                        output_tokens=usage.output_tokens,
+                        cached_input_tokens=usage.cached_input_tokens,
+                    )
+                    if reported
+                    else estimated_cost
+                )
+                budget.reconcile(user_id, chat_id, estimated_cost, actual_cost)
+                reconciled = True
+            self._log_usage(response)
+            return content.strip(), usage
+        finally:
+            if budget is not None and not reconciled:
+                budget.release(user_id, chat_id, estimated_cost)
 
     async def answer(
         self,
@@ -187,6 +246,7 @@ class AIClient:
         *,
         context: str | None,
         user_id: int | None = None,
+        chat_id: int | None = None,
     ) -> tuple[str, TokenUsage]:
         """Generate an answer, returning ``(text, usage)``.
 
@@ -232,6 +292,8 @@ class AIClient:
             messages,
             max_tokens=self._max_tokens,
             temperature=self._temperature,
+            user_id=user_id,
+            chat_id=chat_id,
         )
 
     async def is_context_sufficient(
@@ -241,11 +303,12 @@ class AIClient:
         context: str,
         *,
         user_id: int | None = None,
+        chat_id: int | None = None,
     ) -> tuple[bool, TokenUsage]:
         """Ask the model whether the gathered context is enough for the context mode.
 
         Returns ``(sufficient, usage)`` so callers can account the check's tokens
-        against daily quotas (TS-06).
+        against daily quotas (TS-06) and financial budgets (TS-07).
         """
         who = _who(author, user_id)
         response, usage = await self._chat(
@@ -269,6 +332,8 @@ class AIClient:
             ],
             max_tokens=8,
             temperature=0.0,
+            user_id=user_id,
+            chat_id=chat_id,
         )
 
         return _parse_sufficiency(response), usage

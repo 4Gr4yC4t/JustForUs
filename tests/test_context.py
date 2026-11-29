@@ -49,7 +49,7 @@ class FakeAI:
         self.sufficient_when = sufficient_when
         self.checked: list[str] = []
 
-    async def is_context_sufficient(self, question, author, context, *, user_id=None):
+    async def is_context_sufficient(self, question, author, context, *, user_id=None, chat_id=None):
         self.checked.append(context)
         return self.sufficient_when in context, TokenUsage()
 

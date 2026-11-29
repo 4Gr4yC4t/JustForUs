@@ -102,7 +102,7 @@ class ContextManager:
                 return False
             try:
                 sufficient, check_usage = await self._ai.is_context_sufficient(
-                    prompt, author, context, user_id=user_id
+                    prompt, author, context, user_id=user_id, chat_id=chat_id
                 )
             except AIError:
                 # If the check fails, stop checking and let the main request try.
