@@ -48,6 +48,7 @@ docker run --rm --env-file .env telegram-ai-bot
 | `spam_guard.py` | `SpamGuard`: busy gating, per-user cooldown, global semaphore. |
 | `rate_limit.py` | TS-06: `RateLimiter` (request frequency, per-user concurrency, daily token quotas, emergency shutdown). |
 | `finance.py` | TS-07: `Pricing`, `FinancialBudget` (atomic cost reservation/reconciliation), `BudgetExceeded`. |
+| `tool_security.py` | TS-09: `ToolRegistry`, `ToolGate` (allowlist, schema validation, authorization, audit) for external actions. |
 | `utils.py` | `parse_trigger`, `split_message`, `format_transcript`, `estimate_tokens`. |
 | `tests/` | `unittest` suites mirroring the modules above. |
 
@@ -76,8 +77,10 @@ docker run --rm --env-file .env telegram-ai-bot
    `bot.py` with a neutral notice) when the budget cannot fit.
 
 Shared singletons (`settings`, `history`, `ai`, `context`, `chat_locks`,
-`spam_guard`, `rate_limiter`, `budget`) live in `application.bot_data`, set up
-in `main()`.
+`spam_guard`, `rate_limiter`, `budget`, `tool_gate`) live in
+`application.bot_data`, set up in `main()`. Owner admin commands are routed
+through the `tool_gate` (TS-09) for allowlist/schema validation, authorization,
+and audit before they mutate state.
 
 ## Concurrency & safety invariants
 

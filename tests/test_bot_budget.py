@@ -96,6 +96,7 @@ def make_context(ai):
                 "spam_guard": SpamGuard(user_cooldown_seconds=0.0),
                 "rate_limiter": RateLimiter(user_max_concurrent=0),
                 "budget": FinancialBudget(Pricing()),
+                "tool_gate": bot._build_tool_gate(256),
                 "allowlist": store,
                 "injection": PromptInjectionDetector(),
             }

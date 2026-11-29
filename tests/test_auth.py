@@ -112,6 +112,7 @@ def make_context(
                 "spam_guard": SpamGuard(),
                 "rate_limiter": RateLimiter(user_max_concurrent=0),
                 "budget": FinancialBudget(Pricing()),
+                "tool_gate": bot._build_tool_gate(256),
                 "allowlist": store,
                 "injection": PromptInjectionDetector(),
             }

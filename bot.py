@@ -57,6 +57,7 @@ from rate_limit import (
     RateLimiter,
 )
 from spam_guard import SpamGuard
+from tool_security import ArgumentField, ToolGate, ToolRegistry, ToolSpec
 from utils import parse_trigger, split_message
 
 logger = logging.getLogger(__name__)
@@ -166,6 +167,37 @@ def _resolve_admin_target(message: Message, cmd: AdminCommand) -> int | None:
     return None
 
 
+def _build_tool_gate(max_argument_chars: int) -> ToolGate:
+    """Register the bot's privileged operations as tools (TS-09 allowlist).
+
+    Each admin action is an external action, treated as an untrusted request
+    and gated by the tool-security layer. Sensitive/irreversible actions require
+    approval (in this bot, the owner issuing the command *is* that approval).
+    """
+    registry = ToolRegistry()
+    target_field = (ArgumentField("target_id", int, required=False),)
+
+    for action in ("allow_user", "allow_chat"):
+        registry.register(ToolSpec(action, fields=target_field))
+    for action in ("deny_user", "deny_chat"):
+        registry.register(
+            ToolSpec(
+                action,
+                sensitive=True,
+                requires_approval=True,
+                fields=target_field,
+            )
+        )
+    for action in ("list", "budget_status", "ratelimit_status"):
+        registry.register(ToolSpec(action))
+    for action in ("reload", "ratelimit_on", "ratelimit_off", "budget_reset"):
+        registry.register(
+            ToolSpec(action, sensitive=True, requires_approval=True)
+        )
+
+    return ToolGate(registry, max_argument_chars=max_argument_chars)
+
+
 async def _handle_admin_command(
     message: Message,
     cmd: AdminCommand,
@@ -173,6 +205,7 @@ async def _handle_admin_command(
     owner_id: int | None,
     rate_limiter: RateLimiter,
     budget: FinancialBudget,
+    tool_gate: ToolGate,
 ) -> None:
     """Execute an owner-only admin command, silently ignoring non-owners."""
     decision = authorize(
@@ -188,6 +221,27 @@ async def _handle_admin_command(
         return
 
     actor = _user_id(message)
+
+    # TS-09: route the action through the tool-security gate (explicit allowlist,
+    # strict argument validation, authorization, and audit). The authorize()
+    # call above already established the caller is the owner, so the owner
+    # issuing this command is the required approval for sensitive actions.
+    tool_args: dict = {}
+    if cmd.target_id is not None:
+        tool_args["target_id"] = cmd.target_id
+    outcome = tool_gate.dispatch(
+        cmd.action,
+        tool_args,
+        is_owner=True,
+        approval_granted=True,
+        actor=actor,
+        chat_id=message.chat_id,
+    )
+    if not outcome.allowed:
+        logger.warning(
+            "Admin tool rejected action=%s reason=%s", cmd.action, outcome.reason
+        )
+        return
 
     if cmd.action == "ratelimit_on":
         rate_limiter.set_emergency_shutdown(True)
@@ -389,6 +443,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     guard: SpamGuard = context.application.bot_data["spam_guard"]
     rate_limiter: RateLimiter = context.application.bot_data["rate_limiter"]
     budget: FinancialBudget = context.application.bot_data["budget"]
+    tool_gate: ToolGate = context.application.bot_data["tool_gate"]
     store: AllowlistStore = context.application.bot_data["allowlist"]
 
     user_id = _user_id(message)
@@ -398,7 +453,8 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     admin_cmd = parse_admin_command(text, context.bot.username)
     if admin_cmd is not None:
         await _handle_admin_command(
-            message, admin_cmd, store, settings.owner_user_id, rate_limiter, budget
+            message, admin_cmd, store, settings.owner_user_id, rate_limiter, budget,
+            tool_gate,
         )
         return
 
@@ -653,6 +709,7 @@ def main() -> None:
         global_limit=settings.budget_global,
     )
     application.bot_data["budget"] = budget
+    application.bot_data["tool_gate"] = _build_tool_gate(settings.tool_max_argument_chars)
     application.bot_data["ai"] = AIClient(settings, budget=budget)
     application.bot_data["context"] = ContextManager(
         settings, application.bot_data["ai"]

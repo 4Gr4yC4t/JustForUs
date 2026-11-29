@@ -166,6 +166,7 @@ class Settings:
     prompt_injection_block: bool
     prompt_injection_strip_context: bool
     prompt_injection_max_chars: int
+    tool_max_argument_chars: int
     log_level: str
 
     @classmethod
@@ -270,5 +271,6 @@ class Settings:
                 "PROMPT_INJECTION_STRIP_CONTEXT", True
             ),
             prompt_injection_max_chars=_int_env("PROMPT_INJECTION_MAX_CHARS", 4000),
+            tool_max_argument_chars=_int_env("TOOL_MAX_ARGUMENT_CHARS", 256, minimum=1),
             log_level=_env("LOG_LEVEL", "INFO").upper(),
         )

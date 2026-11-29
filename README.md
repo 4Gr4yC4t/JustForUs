@@ -276,6 +276,34 @@ no secrets, no state — so it costs nothing and can never leak.
   and suspicious hits are logged by severity and reason code, without the
   message content.
 
+## Tool security
+
+The bot does **not** let the model call tools: the model only produces text, and
+the API client is used for plain chat completions. Its external actions are the
+privileged (owner-only) admin commands and `/reset`, and these are treated as
+untrusted tool requests and protected by a dedicated enforcement layer:
+
+- An **explicit allowlist** of the available operations (the admin actions).
+- **Strict argument validation** against a per-tool schema — unknown tools,
+  unknown arguments, wrong types, over-length strings (`TOOL_MAX_ARGUMENT_CHARS`),
+  and disallowed values are rejected.
+- **Application-side authorization** (never the model): admin tools are
+  owner-only, verified through the access-control layer independently of any
+  model-generated claim.
+- **Sensitive/irreversible actions** (revoking access, reloading the allowlist,
+  toggling the emergency shutdown, resetting budgets) are marked sensitive and
+  require explicit approval — which in this bot is the owner issuing the command;
+  there is no automated or model-driven path to them.
+- **Audit logging** records every tool request's validation/authorization
+  outcome without logging argument values (so secrets or sensitive IDs never
+  leak into logs).
+- **Tool output is untrusted**: the model's answers and admin feedback are
+  treated as untrusted content and never modify policy, permissions, or budgets.
+
+The same layer is the enforcement point for any future model-invoked function
+calling. Per-tool/user/chat/security-profile permission matrices are deferred to
+TS-11 (Security Profiles).
+
 ## Configuration
 
 All settings live in `.env` (see `.env.example` for comments).
@@ -334,6 +362,7 @@ All settings live in `.env` (see `.env.example` for comments).
 | `PROMPT_INJECTION_BLOCK` | `true` | Refuse `BLOCKED` requests. `false` downgrades them to `SUSPICIOUS` (restrict + log). |
 | `PROMPT_INJECTION_STRIP_CONTEXT` | `true` | Drop conversation context when the prompt or context is `SUSPICIOUS`. |
 | `PROMPT_INJECTION_MAX_CHARS` | `4000` | Character bound on text analysed per check. |
+| `TOOL_MAX_ARGUMENT_CHARS` | `256` | Max length of a string argument to a privileged (admin) operation. |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
 
 ## Notes and limitations

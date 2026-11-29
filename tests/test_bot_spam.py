@@ -111,6 +111,7 @@ def make_context(ai, guard, allowed_user_ids=frozenset({100})):
                 "spam_guard": guard,
                 "rate_limiter": RateLimiter(user_max_concurrent=0),
                 "budget": FinancialBudget(Pricing()),
+                "tool_gate": bot._build_tool_gate(256),
                 "allowlist": store,
                 "injection": PromptInjectionDetector(),
             }
