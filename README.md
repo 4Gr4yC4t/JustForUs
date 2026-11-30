@@ -1,4 +1,4 @@
-# Telegram AI Bot
+# Warning: vibe coded
 
 A small Telegram bot with context-aware and no-context modes:
 
