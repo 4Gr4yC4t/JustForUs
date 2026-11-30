@@ -462,3 +462,10 @@ docker run --rm --env-file .env telegram-ai-bot
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+The suite mirrors each module and includes a dedicated adversarial-security
+suite (`tests/test_adversarial.py`) plus a regression corpus
+(`tests/adversarial_corpus.py`) of injection and abuse cases, measuring both
+false negatives (attacks must be detected) and false positives (harmless
+educational discussion must not be blocked). Run the whole suite after changes
+to security code, model adapters, prompts, or tool definitions.

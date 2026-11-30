@@ -112,7 +112,10 @@ implemented in `config.py` (with typed helpers `_env`, `_int_env`, `_float_env`,
 - Async functions use `async`/`await`; `AIClient` raises `AIError` on any API
   failure rather than leaking `openai` exceptions.
 - Tests use `unittest` (not pytest) with lightweight `SimpleNamespace` fakes for
-  Telegram messages and AI clients. Run them after any behavior change.
+  Telegram messages and AI clients. Run them after any behavior change. The
+  TS-12 adversarial suite (`tests/test_adversarial.py`) and its regression
+  corpus (`tests/adversarial_corpus.py`) must be extended whenever a new
+  injection/abuse case is identified.
 
 ## Gotchas
 
