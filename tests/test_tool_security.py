@@ -179,6 +179,7 @@ class AdminToolRegistryTests(unittest.TestCase):
             "ratelimit_status",
             "budget_status",
             "budget_reset",
+            "stats",
         }
         self.assertEqual(self.gate._registry.names, expected)
 

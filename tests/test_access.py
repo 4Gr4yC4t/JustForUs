@@ -234,6 +234,14 @@ class ParseAdminCommandTests(unittest.TestCase):
         cmd = parse_admin_command("/ratelimit@MyBot on", bot_username="MyBot")
         self.assertEqual(cmd.action, "ratelimit_on")
 
+    def test_stats_command(self):
+        self.assertEqual(parse_admin_command("/stats").action, "stats")
+        self.assertEqual(parse_admin_command("/stats status").action, "stats")
+        self.assertIsNone(parse_admin_command("/stats@OtherBot", bot_username="MyBot"))
+        self.assertEqual(
+            parse_admin_command("/stats@MyBot", bot_username="MyBot").action, "stats"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

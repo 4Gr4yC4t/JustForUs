@@ -46,6 +46,7 @@ from config import Settings
 from context import ContextManager
 from finance import BudgetExceeded, FinancialBudget, Pricing
 from history import ChatHistory, ChatMessage
+from monitoring import AnomalyThresholds, Monitor
 from prompt_injection import (
     OUTCOME_BLOCKED,
     OUTCOME_SUSPICIOUS,
@@ -188,7 +189,7 @@ def _build_tool_gate(max_argument_chars: int) -> ToolGate:
                 fields=target_field,
             )
         )
-    for action in ("list", "budget_status", "ratelimit_status"):
+    for action in ("list", "budget_status", "ratelimit_status", "stats"):
         registry.register(ToolSpec(action))
     for action in ("reload", "ratelimit_on", "ratelimit_off", "budget_reset"):
         registry.register(
@@ -196,6 +197,49 @@ def _build_tool_gate(max_argument_chars: int) -> ToolGate:
         )
 
     return ToolGate(registry, max_argument_chars=max_argument_chars)
+
+
+def _format_stats(summary: dict) -> str:
+    """Render a monitoring summary for the owner-only /stats command.
+
+    Shows only the global view (plus top users/chats), since the caller is the
+    owner. Costs are formatted compactly.
+    """
+    totals = summary["totals"]
+    lines = [
+        f"📊 Requests: {totals['requests']}",
+        f"Tokens: in={totals['input_tokens']} out={totals['output_tokens']}",
+        f"Cost: est={totals['estimated_cost']:.6f} act={totals['actual_cost']:.6f}",
+    ]
+
+    statuses = summary.get("by_status", {})
+    if statuses:
+        lines.append(
+            "Status: " + ", ".join(f"{k}={v}" for k, v in sorted(statuses.items()))
+        )
+
+    models = summary.get("by_model", {})
+    if models:
+        lines.append(
+            "Models: "
+            + ", ".join(
+                f"{name} ({info['requests']}, {info['actual_cost']:.6f})"
+                for name, info in sorted(models.items())
+            )
+        )
+
+    top_users = sorted(
+        summary.get("by_user", {}).items(),
+        key=lambda kv: kv[1]["requests"],
+        reverse=True,
+    )[:5]
+    if top_users:
+        lines.append(
+            "Top users: "
+            + ", ".join(f"{uid} ({info['requests']})" for uid, info in top_users)
+        )
+
+    return "\n".join(lines)
 
 
 async def _handle_admin_command(
@@ -206,6 +250,7 @@ async def _handle_admin_command(
     rate_limiter: RateLimiter,
     budget: FinancialBudget,
     tool_gate: ToolGate,
+    monitor: Monitor,
 ) -> None:
     """Execute an owner-only admin command, silently ignoring non-owners."""
     decision = authorize(
@@ -276,6 +321,11 @@ async def _handle_admin_command(
         budget.reset()
         await message.reply_text("🔄 Budgets reset.")
         logger.info("audit budget_reset by=%s", actor)
+        return
+
+    if cmd.action == "stats":
+        await message.reply_text(_format_stats(monitor.summary()))
+        logger.info("audit stats by=%s", actor)
         return
 
     if cmd.action == "list":
@@ -444,6 +494,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     rate_limiter: RateLimiter = context.application.bot_data["rate_limiter"]
     budget: FinancialBudget = context.application.bot_data["budget"]
     tool_gate: ToolGate = context.application.bot_data["tool_gate"]
+    monitor: Monitor = context.application.bot_data["monitor"]
     store: AllowlistStore = context.application.bot_data["allowlist"]
 
     user_id = _user_id(message)
@@ -454,7 +505,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if admin_cmd is not None:
         await _handle_admin_command(
             message, admin_cmd, store, settings.owner_user_id, rate_limiter, budget,
-            tool_gate,
+            tool_gate, monitor,
         )
         return
 
@@ -515,6 +566,10 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         )
         return
 
+    # Monitoring (TS-10): start a request record once we are committed to a
+    # possible model invocation. Each terminal path below finalizes it.
+    tracker = monitor.tracker(user_id=user_id, chat_id=chat_id)
+
     # Prompt-injection screening (advisory). Run before reserving a spam slot so
     # a blocked request costs nothing. A BLOCKED verdict refuses the request; a
     # SUSPICIOUS verdict strips the conversation context (restrict) instead of
@@ -530,6 +585,11 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             chat_id,
         )
         await message.reply_text(INJECTION_REFUSAL)
+        tracker.finish(
+            status="rejected",
+            reason="injection_blocked",
+            injection_outcome=OUTCOME_BLOCKED,
+        )
         return
 
     strip_context = (
@@ -550,6 +610,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         notice = BUSY_NOTICE if rejection == "busy" else COOLDOWN_NOTICE
         logger.debug("Rejected request in chat %s: %s", chat_id, rejection)
         await _send_rejection_notice(message, guard, notice)
+        tracker.finish(status="rejected", reason=rejection)
         return
 
     # Rate limiting (TS-06): request frequency, per-user concurrency, daily
@@ -571,6 +632,11 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             decision.retry_after,
         )
         await _send_rejection_notice(message, guard, _rate_limit_notice(decision))
+        tracker.finish(
+            status="rejected",
+            reason=decision.reason,
+            rate_limit_reason=decision.reason,
+        )
         return
 
     try:
@@ -632,11 +698,32 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                         input_tokens=total_usage.input_tokens,
                         output_tokens=total_usage.output_tokens,
                     )
+                    tracker.finish(
+                        status="completed",
+                        input_tokens=total_usage.input_tokens,
+                        output_tokens=total_usage.output_tokens,
+                        estimated_cost=budget.pricing.cost(
+                            input_tokens=total_usage.input_tokens,
+                            output_tokens=settings.ai_max_tokens,
+                        ),
+                        actual_cost=budget.pricing.cost(
+                            input_tokens=total_usage.input_tokens,
+                            output_tokens=total_usage.output_tokens,
+                            cached_input_tokens=total_usage.cached_input_tokens,
+                        ),
+                        context_chars=len(context_text) if context_text else 0,
+                        context_messages=(
+                            len(context_text.splitlines()) if context_text else 0
+                        ),
+                        injection_outcome=prompt_verdict.outcome,
+                    )
             except BudgetExceeded:
                 logger.info(
                     "Budget exhausted user=%s chat=%s", user_id, chat_id
                 )
                 await message.reply_text(BUDGET_NOTICE)
+                tracker.finish(status="rejected", reason="budget_exceeded",
+                               budget_reason="budget_exceeded")
                 return
             except AIError:
                 logger.exception("AI request failed")
@@ -644,6 +731,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                     "Sorry, the AI service is unavailable right now. "
                     "Please try again later."
                 )
+                tracker.finish(status="failed", reason="ai_error")
                 return
             finally:
                 typing_task.cancel()
@@ -710,6 +798,19 @@ def main() -> None:
     )
     application.bot_data["budget"] = budget
     application.bot_data["tool_gate"] = _build_tool_gate(settings.tool_max_argument_chars)
+    application.bot_data["monitor"] = Monitor(
+        model=settings.ai_model,
+        provider=settings.ai_provider,
+        max_events=settings.monitor_max_events,
+        thresholds=AnomalyThresholds(
+            max_requests_per_minute=settings.monitor_anomaly_max_requests_per_minute,
+            max_error_rate=settings.monitor_anomaly_max_error_rate,
+            max_injection_rate=settings.monitor_anomaly_max_injection_rate,
+            max_cost_per_minute=settings.monitor_anomaly_max_cost_per_minute,
+        ),
+        window_seconds=settings.monitor_anomaly_window_seconds,
+        alert_cooldown_seconds=settings.monitor_alert_cooldown_seconds,
+    )
     application.bot_data["ai"] = AIClient(settings, budget=budget)
     application.bot_data["context"] = ContextManager(
         settings, application.bot_data["ai"]

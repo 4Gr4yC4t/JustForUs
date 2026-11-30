@@ -167,6 +167,13 @@ class Settings:
     prompt_injection_strip_context: bool
     prompt_injection_max_chars: int
     tool_max_argument_chars: int
+    monitor_max_events: int
+    monitor_alert_cooldown_seconds: float
+    monitor_anomaly_window_seconds: float
+    monitor_anomaly_max_requests_per_minute: float
+    monitor_anomaly_max_error_rate: float
+    monitor_anomaly_max_injection_rate: float
+    monitor_anomaly_max_cost_per_minute: float
     log_level: str
 
     @classmethod
@@ -272,5 +279,24 @@ class Settings:
             ),
             prompt_injection_max_chars=_int_env("PROMPT_INJECTION_MAX_CHARS", 4000),
             tool_max_argument_chars=_int_env("TOOL_MAX_ARGUMENT_CHARS", 256, minimum=1),
+            monitor_max_events=_int_env("MONITOR_MAX_EVENTS", 1000, minimum=1),
+            monitor_alert_cooldown_seconds=max(
+                0.0, _float_env("MONITOR_ALERT_COOLDOWN_SECONDS", 60.0)
+            ),
+            monitor_anomaly_window_seconds=max(
+                1.0, _float_env("MONITOR_ANOMALY_WINDOW_SECONDS", 60.0)
+            ),
+            monitor_anomaly_max_requests_per_minute=_float_env(
+                "MONITOR_ANOMALY_MAX_REQUESTS_PER_MINUTE", 0.0
+            ),
+            monitor_anomaly_max_error_rate=_float_env(
+                "MONITOR_ANOMALY_MAX_ERROR_RATE", 0.0
+            ),
+            monitor_anomaly_max_injection_rate=_float_env(
+                "MONITOR_ANOMALY_MAX_INJECTION_RATE", 0.0
+            ),
+            monitor_anomaly_max_cost_per_minute=_float_env(
+                "MONITOR_ANOMALY_MAX_COST_PER_MINUTE", 0.0
+            ),
             log_level=_env("LOG_LEVEL", "INFO").upper(),
         )

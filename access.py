@@ -285,6 +285,10 @@ _WORD_COMMANDS = [
         re.compile(r"^\s*/budget(?:@([A-Za-z0-9_]+))?(?:\s+(status|reset))?(?=\s|$)", re.IGNORECASE),
         {"status": "budget_status", "reset": "budget_reset"},
     ),
+    (
+        re.compile(r"^\s*/stats(?:@([A-Za-z0-9_]+))?(?:\s+(status))?(?=\s|$)", re.IGNORECASE),
+        {"status": "stats"},
+    ),
 ]
 
 # Admin commands must start the message (optional leading whitespace). The

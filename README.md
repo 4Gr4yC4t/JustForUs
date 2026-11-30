@@ -214,6 +214,7 @@ The owner (numeric ID in `OWNER_USER_ID`) can manage entries from Telegram:
 /reload                 re-read allowlist.json (for edits made outside the bot)
 /ratelimit on|off|status pause / resume / inspect the emergency shutdown (owner only)
 /budget status|reset     inspect the global budget / reset all budgets (owner only)
+/stats                   show aggregate usage metrics (owner only)
 ```
 
 - Unauthorized triggers are silently ignored. Their ordinary chat messages are
@@ -304,6 +305,30 @@ The same layer is the enforcement point for any future model-invoked function
 calling. Per-tool/user/chat/security-profile permission matrices are deferred to
 TS-11 (Security Profiles).
 
+## Monitoring
+
+Each request is recorded with the minimum necessary metadata — request ID, user
+and chat ID, model/provider, timestamps, input/output tokens, estimated and
+actual cost, context size, generation duration, and its completion/rejection
+status (including rate-limit, budget, and injection decisions). From this the
+owner can inspect aggregate usage with `/stats`.
+
+- **Retention**: records are kept in memory for `MONITOR_MAX_EVENTS` requests
+  (a bounded ring buffer), so memory does not grow without limit.
+- **No content, no credentials**: logs and records contain metadata only — full
+  message content is never logged by default, and no API key, token, or
+  credential ever appears in a log line.
+- **Anomaly alerts**: configurable sliding-window rules raise alerts for
+  unusual request frequency, high error/injection rates, and cost spikes
+  (`MONITOR_ANOMALY_*`). Alerts are logged (and deduplicated by
+  `MONITOR_ALERT_COOLDOWN_SECONDS`), providing a hook for external alerting.
+- **Reporting**: the owner-only `/stats` command shows aggregate usage by
+  status, model, and top users/chats. A non-owner cannot run it, so one user's
+  usage is not exposed to unrelated users.
+
+Retention and anomaly thresholds are configurable; the in-memory store resets on
+restart (matching the no-database philosophy).
+
 ## Configuration
 
 All settings live in `.env` (see `.env.example` for comments).
@@ -363,6 +388,13 @@ All settings live in `.env` (see `.env.example` for comments).
 | `PROMPT_INJECTION_STRIP_CONTEXT` | `true` | Drop conversation context when the prompt or context is `SUSPICIOUS`. |
 | `PROMPT_INJECTION_MAX_CHARS` | `4000` | Character bound on text analysed per check. |
 | `TOOL_MAX_ARGUMENT_CHARS` | `256` | Max length of a string argument to a privileged (admin) operation. |
+| `MONITOR_MAX_EVENTS` | `1000` | In-memory retention for per-request records. |
+| `MONITOR_ALERT_COOLDOWN_SECONDS` | `60` | Min seconds between repeated anomaly alerts. |
+| `MONITOR_ANOMALY_WINDOW_SECONDS` | `60` | Sliding window for anomaly rules. |
+| `MONITOR_ANOMALY_MAX_REQUESTS_PER_MINUTE` | `0` | Request-rate anomaly threshold; `0` disables. |
+| `MONITOR_ANOMALY_MAX_ERROR_RATE` | `0` | Error-rate anomaly threshold; `0` disables. |
+| `MONITOR_ANOMALY_MAX_INJECTION_RATE` | `0` | Injection-rate anomaly threshold; `0` disables. |
+| `MONITOR_ANOMALY_MAX_COST_PER_MINUTE` | `0` | Cost-rate anomaly threshold; `0` disables. |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
 
 ## Notes and limitations

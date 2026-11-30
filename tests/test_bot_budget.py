@@ -15,6 +15,7 @@ from ai_client import TokenUsage
 from context import ContextManager
 from finance import BudgetExceeded, FinancialBudget, Pricing
 from history import ChatHistory
+from monitoring import Monitor
 from prompt_injection import PromptInjectionDetector
 from rate_limit import RateLimiter
 from spam_guard import SpamGuard
@@ -76,6 +77,7 @@ def make_context(ai):
         owner_user_id=None,
         require_user_and_chat=False,
         reset_chat_types=frozenset({"private"}),
+        ai_max_tokens=100,
         context_check_with_ai=False,
         context_max_messages=60,
         context_chunk_size=5,
@@ -97,6 +99,7 @@ def make_context(ai):
                 "rate_limiter": RateLimiter(user_max_concurrent=0),
                 "budget": FinancialBudget(Pricing()),
                 "tool_gate": bot._build_tool_gate(256),
+                "monitor": Monitor(model="test-model", provider="default"),
                 "allowlist": store,
                 "injection": PromptInjectionDetector(),
             }
