@@ -345,3 +345,62 @@ def parse_admin_command(
     raw_id = match.group(3)
     target_id = int(raw_id) if raw_id is not None else None
     return AdminCommand(action=action, target_id=target_id)
+
+
+# ---------------------------------------------------------------------------
+# Security-profile command parsing (TS-11)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ProfileCommand:
+    action: str  # "profile_list", "profile_show", "profile_set"
+    profile_name: str | None = None
+    chat_id: int | None = None
+
+
+_PROFILE_RE = re.compile(
+    r"^\s*/profile(?:@([A-Za-z0-9_]+))?(?:\s+(.*))?$",
+    re.IGNORECASE,
+)
+
+
+def parse_profile_command(
+    text: str,
+    bot_username: str | None = None,
+) -> ProfileCommand | None:
+    """Parse an owner security-profile command, or return ``None``.
+
+    ``/profile`` shows the current chat's effective profile; ``/profile list``
+    lists the profiles; ``/profile show [chat_id]`` shows a chat's effective
+    configuration; ``/profile set <name>`` assigns the current chat, and
+    ``/profile set <chat_id> <name>`` assigns a specific chat.
+    """
+    match = _PROFILE_RE.match(text)
+    if match is None:
+        return None
+    mention = match.group(1)
+    if mention and bot_username and mention.lower() != bot_username.lower():
+        return None
+
+    args = (match.group(2) or "").split()
+    if not args:
+        return ProfileCommand("profile_show")
+
+    sub = args[0].lower()
+    if sub == "list":
+        return ProfileCommand("profile_list")
+    if sub == "show":
+        chat_id = (
+            int(args[1])
+            if len(args) >= 2 and args[1].lstrip("-").isdigit()
+            else None
+        )
+        return ProfileCommand("profile_show", chat_id=chat_id)
+    if sub == "set" and len(args) == 2:
+        return ProfileCommand("profile_set", profile_name=args[1].upper())
+    if sub == "set" and len(args) == 3 and args[1].lstrip("-").isdigit():
+        return ProfileCommand(
+            "profile_set", profile_name=args[2].upper(), chat_id=int(args[1])
+        )
+    return None

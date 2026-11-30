@@ -38,8 +38,10 @@ from access import (
     AllowlistStore,
     AllowlistStoreError,
     AdminCommand,
+    ProfileCommand,
     authorize,
     parse_admin_command,
+    parse_profile_command,
 )
 from ai_client import AIClient, AIError, ZERO_USAGE
 from config import Settings
@@ -47,6 +49,7 @@ from context import ContextManager
 from finance import BudgetExceeded, FinancialBudget, Pricing
 from history import ChatHistory, ChatMessage
 from monitoring import AnomalyThresholds, Monitor
+from profiles import EffectiveProfile, ProfileError, ProfileManager
 from prompt_injection import (
     OUTCOME_BLOCKED,
     OUTCOME_SUSPICIOUS,
@@ -240,6 +243,74 @@ def _format_stats(summary: dict) -> str:
         )
 
     return "\n".join(lines)
+
+
+def _format_effective(effective: EffectiveProfile) -> str:
+    """Render a resolved security profile for the owner /profile command."""
+    tools = (
+        ", ".join(sorted(effective.tools_allowed))
+        if effective.tools_allowed is not None
+        else "all"
+    )
+    return (
+        f"Profile: {effective.profile_name}\n"
+        f"Tokens: out={effective.max_output_tokens} in={effective.max_input_tokens}\n"
+        f"Context: msgs={effective.context_max_messages} "
+        f"age={effective.context_max_age_seconds}s "
+        f"rounds={effective.context_max_check_rounds} "
+        f"tokens={effective.context_max_tokens} chars={effective.context_max_chars}\n"
+        f"Rate: user={effective.user_requests_per_minute}/min "
+        f"chat={effective.chat_requests_per_minute}/min "
+        f"concurrent={effective.user_max_concurrent}\n"
+        f"Daily tokens: user={effective.user_daily_tokens} "
+        f"chat={effective.chat_daily_tokens}\n"
+        f"Injection block: {effective.prompt_injection_block}\n"
+        f"Tools: {tools}"
+    )
+
+
+async def _handle_profile_command(
+    message: Message,
+    cmd: ProfileCommand,
+    store: AllowlistStore,
+    settings: Settings,
+    profiles: ProfileManager,
+) -> None:
+    """Execute an owner-only security-profile command."""
+    decision = authorize(
+        user_id=_user_id(message),
+        chat_id=message.chat_id,
+        chat_type=message.chat.type,
+        operation="admin",
+        owner_id=settings.owner_user_id,
+        store=store,
+    )
+    if not decision.allowed:
+        return
+
+    actor = _user_id(message)
+
+    if cmd.action == "profile_list":
+        names = ", ".join(sorted(profiles.list_profiles()))
+        await message.reply_text(f"Profiles: {names}")
+        return
+
+    if cmd.action == "profile_show":
+        chat_id = cmd.chat_id if cmd.chat_id is not None else message.chat_id
+        await message.reply_text(_format_effective(profiles.resolve(chat_id)))
+        return
+
+    if cmd.action == "profile_set":
+        chat_id = cmd.chat_id if cmd.chat_id is not None else message.chat_id
+        name = cmd.profile_name
+        try:
+            profiles.assign_profile(chat_id, name)
+        except ProfileError as exc:
+            await message.reply_text(f"⚠ {exc}")
+            return
+        await message.reply_text(f"✅ Chat {chat_id} set to profile {name}.")
+        logger.info("audit profile_set chat=%s profile=%s by=%s", chat_id, name, actor)
+        return
 
 
 async def _handle_admin_command(
@@ -495,6 +566,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     budget: FinancialBudget = context.application.bot_data["budget"]
     tool_gate: ToolGate = context.application.bot_data["tool_gate"]
     monitor: Monitor = context.application.bot_data["monitor"]
+    profiles: ProfileManager = context.application.bot_data["profiles"]
     store: AllowlistStore = context.application.bot_data["allowlist"]
 
     user_id = _user_id(message)
@@ -507,6 +579,11 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             message, admin_cmd, store, settings.owner_user_id, rate_limiter, budget,
             tool_gate, monitor,
         )
+        return
+
+    profile_cmd = parse_profile_command(text, context.bot.username)
+    if profile_cmd is not None:
+        await _handle_profile_command(message, profile_cmd, store, settings, profiles)
         return
 
     trigger = parse_trigger(text, context.bot.username, message.chat.type)
@@ -639,6 +716,8 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         )
         return
 
+    effective = profiles.resolve(chat_id)
+
     try:
         # Remember the user's request. The context builder only looks at
         # messages older than this one.
@@ -665,6 +744,11 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                             author=author,
                             user_id=user_id,
                             history=history,
+                            max_messages=effective.context_max_messages,
+                            max_age_seconds=effective.context_max_age_seconds,
+                            max_check_rounds=effective.context_max_check_rounds,
+                            max_tokens=effective.context_max_tokens,
+                            max_chars=effective.context_max_chars,
                         )
                         total_usage = total_usage + check_usage
                     # Contain any injection that surfaced from the gathered
@@ -690,6 +774,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                         context=context_text,
                         user_id=user_id,
                         chat_id=chat_id,
+                        max_tokens=effective.max_output_tokens,
                     )
                     total_usage = total_usage + answer_usage
                     rate_limiter.account(
@@ -811,6 +896,7 @@ def main() -> None:
         window_seconds=settings.monitor_anomaly_window_seconds,
         alert_cooldown_seconds=settings.monitor_alert_cooldown_seconds,
     )
+    application.bot_data["profiles"] = ProfileManager(settings)
     application.bot_data["ai"] = AIClient(settings, budget=budget)
     application.bot_data["context"] = ContextManager(
         settings, application.bot_data["ai"]

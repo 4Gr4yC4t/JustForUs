@@ -15,6 +15,7 @@ from context import ContextManager
 from finance import FinancialBudget, Pricing
 from history import ChatHistory
 from monitoring import Monitor
+from profiles import ProfileManager
 from prompt_injection import PromptInjectionDetector
 from rate_limit import RateLimiter
 from spam_guard import SpamGuard
@@ -24,7 +25,7 @@ class FakeAI:
     def __init__(self):
         self.calls = 0
 
-    async def answer(self, prompt, author, *, context, user_id=None, chat_id=None):
+    async def answer(self, prompt, author, *, context, user_id=None, chat_id=None, max_tokens=None):
         self.calls += 1
         return "fake answer", TokenUsage()
 
@@ -115,6 +116,7 @@ def make_context(ai, guard, allowed_user_ids=frozenset({100})):
                 "budget": FinancialBudget(Pricing()),
                 "tool_gate": bot._build_tool_gate(256),
                 "monitor": Monitor(model="test-model", provider="default"),
+                "profiles": ProfileManager(settings),
                 "allowlist": store,
                 "injection": PromptInjectionDetector(),
             }

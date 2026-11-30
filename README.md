@@ -215,6 +215,7 @@ The owner (numeric ID in `OWNER_USER_ID`) can manage entries from Telegram:
 /ratelimit on|off|status pause / resume / inspect the emergency shutdown (owner only)
 /budget status|reset     inspect the global budget / reset all budgets (owner only)
 /stats                   show aggregate usage metrics (owner only)
+/profile list|show|set   manage security profiles (owner only)
 ```
 
 - Unauthorized triggers are silently ignored. Their ordinary chat messages are
@@ -328,6 +329,29 @@ owner can inspect aggregate usage with `/stats`.
 
 Retention and anomaly thresholds are configurable; the in-memory store resets on
 restart (matching the no-database philosophy).
+
+## Security profiles
+
+Different chats can use different operational limits via named **security
+profiles**, while global owner-enforced hard limits always take precedence.
+
+- Three built-in profiles: **`STRICT`** (tight budgets and limits, conservative
+  injection handling), **`STANDARD`** (inherits your global `.env` settings), and
+  **`RELAXED`** (relaxes only the non-ceiling settings — numeric ceilings can
+  never exceed the global hard limits).
+- Profiles are assigned per chat and updated at runtime by the owner:
+  `/profile list`, `/profile show [chat_id]`, `/profile set <name>` (current
+  chat), `/profile set <chat_id> <name>`.
+- **Precedence** (most restrictive wins): a profile can only *lower* a numeric
+  ceiling — the effective value is the minimum of the global hard limit and the
+  profile value. A profile can never raise a global limit, and model technical
+  limits are always respected.
+- Profile definitions are validated on update (positive integers, never above
+  the global limit), changes are applied atomically, and every assignment/update
+  is audited.
+- The resolver's effective limits are applied to context assembly and output
+  length today; the resolved rate/quota/tool limits are available for
+  `/profile show` and ready to be enforced per-chat.
 
 ## Configuration
 

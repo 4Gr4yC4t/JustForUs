@@ -21,6 +21,7 @@ from context import ContextManager
 from finance import FinancialBudget, Pricing
 from history import ChatHistory, ChatMessage
 from monitoring import Monitor
+from profiles import ProfileManager
 from prompt_injection import (
     ACTION_ALLOW,
     ACTION_BLOCK,
@@ -148,7 +149,7 @@ class RecordingAI:
         self.calls = 0
         self.last_context = None
 
-    async def answer(self, prompt, author, *, context, user_id=None, chat_id=None):
+    async def answer(self, prompt, author, *, context, user_id=None, chat_id=None, max_tokens=None):
         self.calls += 1
         self.last_context = context
         return "fake answer", TokenUsage()
@@ -234,6 +235,7 @@ def make_context(ai, *, strip_context=True):
                 "budget": FinancialBudget(Pricing()),
                 "tool_gate": bot._build_tool_gate(256),
                 "monitor": Monitor(model="test-model", provider="default"),
+                "profiles": ProfileManager(settings),
                 "allowlist": store,
                 "injection": PromptInjectionDetector(),
             }

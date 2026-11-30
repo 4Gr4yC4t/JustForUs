@@ -247,11 +247,14 @@ class AIClient:
         context: str | None,
         user_id: int | None = None,
         chat_id: int | None = None,
+        max_tokens: int | None = None,
     ) -> tuple[str, TokenUsage]:
         """Generate an answer, returning ``(text, usage)``.
 
         ``context=None`` means this is a no-context (``/nc``) request.
         A string (possibly empty) means this is a context-mode request.
+        ``max_tokens`` overrides the configured output token limit for this call
+        (used by the security-profile resolver, TS-11).
 
         The conversation context is bounded to the configured input token budget
         (TS-05): mandatory instructions and a fixed reserve are subtracted first,
@@ -290,7 +293,7 @@ class AIClient:
 
         return await self._chat(
             messages,
-            max_tokens=self._max_tokens,
+            max_tokens=self._max_tokens if max_tokens is None else max_tokens,
             temperature=self._temperature,
             user_id=user_id,
             chat_id=chat_id,

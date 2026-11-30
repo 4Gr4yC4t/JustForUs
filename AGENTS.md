@@ -50,6 +50,7 @@ docker run --rm --env-file .env telegram-ai-bot
 | `finance.py` | TS-07: `Pricing`, `FinancialBudget` (atomic cost reservation/reconciliation), `BudgetExceeded`. |
 | `tool_security.py` | TS-09: `ToolRegistry`, `ToolGate` (allowlist, schema validation, authorization, audit) for external actions. |
 | `monitoring.py` | TS-10: `Monitor`, `MetricsStore`, `AnomalyDetector` (per-request records, aggregates, alerts). |
+| `profiles.py` | TS-11: `ProfileManager`, `Profile`, resolver (named security profiles with most-restrictive precedence). |
 | `utils.py` | `parse_trigger`, `split_message`, `format_transcript`, `estimate_tokens`. |
 | `tests/` | `unittest` suites mirroring the modules above. |
 
@@ -78,8 +79,8 @@ docker run --rm --env-file .env telegram-ai-bot
    `bot.py` with a neutral notice) when the budget cannot fit.
 
 Shared singletons (`settings`, `history`, `ai`, `context`, `chat_locks`,
-`spam_guard`, `rate_limiter`, `budget`, `tool_gate`, `monitor`) live in
-`application.bot_data`, set up in `main()`. Owner admin commands are routed
+`spam_guard`, `rate_limiter`, `budget`, `tool_gate`, `monitor`, `profiles`) live
+in `application.bot_data`, set up in `main()`. Owner admin commands are routed
 through the `tool_gate` (TS-09) for allowlist/schema validation, authorization,
 and audit before they mutate state.
 

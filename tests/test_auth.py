@@ -14,6 +14,7 @@ from context import ContextManager
 from finance import FinancialBudget, Pricing
 from history import ChatHistory, ChatMessage
 from monitoring import Monitor
+from profiles import ProfileManager
 from prompt_injection import PromptInjectionDetector
 from rate_limit import RateLimiter
 from spam_guard import SpamGuard
@@ -23,7 +24,7 @@ class FakeAI:
     def __init__(self):
         self.calls = 0
 
-    async def answer(self, prompt, author, *, context, user_id=None, chat_id=None):
+    async def answer(self, prompt, author, *, context, user_id=None, chat_id=None, max_tokens=None):
         self.calls += 1
         return "fake answer", TokenUsage()
 
@@ -116,6 +117,7 @@ def make_context(
                 "budget": FinancialBudget(Pricing()),
                 "tool_gate": bot._build_tool_gate(256),
                 "monitor": Monitor(model="test-model", provider="default"),
+                "profiles": ProfileManager(settings),
                 "allowlist": store,
                 "injection": PromptInjectionDetector(),
             }
@@ -287,6 +289,27 @@ class AdminCommandTests(unittest.TestCase):
         ai = FakeAI()
         context = make_context(ai, frozenset({100}), owner_user_id=100)
         message = FakeMessage("/stats", user_id=200, chat_type="private")
+        run_message(context, message)
+        self.assertEqual(message.replies, [])
+
+    def test_owner_can_list_profiles(self):
+        ai = FakeAI()
+        context = make_context(ai, frozenset({100}), owner_user_id=100)
+        message = FakeMessage("/profile list", user_id=100, chat_type="private")
+        run_message(context, message)
+        self.assertTrue(any("STRICT" in reply for reply in message.replies))
+
+    def test_owner_can_set_profile(self):
+        ai = FakeAI()
+        context = make_context(ai, frozenset({100}), owner_user_id=100)
+        message = FakeMessage("/profile set STRICT", user_id=100, chat_type="private")
+        run_message(context, message)
+        self.assertTrue(any("STRICT" in reply for reply in message.replies))
+
+    def test_non_owner_cannot_set_profile(self):
+        ai = FakeAI()
+        context = make_context(ai, frozenset({100}), owner_user_id=100)
+        message = FakeMessage("/profile set STRICT", user_id=200, chat_type="private")
         run_message(context, message)
         self.assertEqual(message.replies, [])
 

@@ -10,6 +10,7 @@ from access import (
     AllowlistStoreError,
     authorize,
     parse_admin_command,
+    parse_profile_command,
 )
 
 
@@ -240,6 +241,20 @@ class ParseAdminCommandTests(unittest.TestCase):
         self.assertIsNone(parse_admin_command("/stats@OtherBot", bot_username="MyBot"))
         self.assertEqual(
             parse_admin_command("/stats@MyBot", bot_username="MyBot").action, "stats"
+        )
+
+    def test_profile_commands(self):
+        self.assertEqual(parse_profile_command("/profile").action, "profile_show")
+        self.assertEqual(parse_profile_command("/profile list").action, "profile_list")
+        cmd = parse_profile_command("/profile set STRICT")
+        self.assertEqual(cmd.action, "profile_set")
+        self.assertEqual(cmd.profile_name, "STRICT")
+        self.assertIsNone(cmd.chat_id)
+        cmd = parse_profile_command("/profile set -100123 RELAXED")
+        self.assertEqual(cmd.profile_name, "RELAXED")
+        self.assertEqual(cmd.chat_id, -100123)
+        self.assertIsNone(
+            parse_profile_command("/profile@OtherBot list", bot_username="MyBot")
         )
 
 

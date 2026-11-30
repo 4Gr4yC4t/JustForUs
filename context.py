@@ -33,8 +33,7 @@ class ContextManager:
         self._settings = settings
         self._ai = ai
 
-    def _within_age(self, message: ChatMessage, now: float) -> bool:
-        max_age = self._settings.context_max_age_seconds
+    def _within_age(self, message: ChatMessage, now: float, max_age: int) -> bool:
         if max_age <= 0:
             return True
         # created_at <= 0 means "timestamp unknown" (for example a synthetic
@@ -43,10 +42,10 @@ class ContextManager:
             return True
         return now - message.created_at <= max_age
 
-    def _is_full(self, context: str) -> bool:
-        if len(context) >= self._settings.context_max_chars:
+    def _is_full(self, context: str, max_chars: int, max_tokens: int) -> bool:
+        if len(context) >= max_chars:
             return True
-        return estimate_tokens(context) >= self._settings.context_max_tokens
+        return estimate_tokens(context) >= max_tokens
 
     async def build(
         self,
@@ -58,22 +57,48 @@ class ContextManager:
         author: str,
         user_id: int | None,
         history: ChatHistory,
+        max_messages: int | None = None,
+        max_age_seconds: int | None = None,
+        max_check_rounds: int | None = None,
+        max_tokens: int | None = None,
+        max_chars: int | None = None,
     ) -> tuple[str, TokenUsage]:
         """Assemble the context transcript for a single context-mode request.
+
+        The optional ``max_*`` arguments override the global configuration for
+        this call (used by the security-profile resolver, TS-11); ``None`` keeps
+        the configured value.
 
         Returns ``(context, usage)`` where ``usage`` is the token usage consumed
         by any model-assisted sufficiency checks, so the caller can account it
         against daily quotas (TS-06).
         """
+        settings = self._settings
+        max_messages = (
+            settings.context_max_messages if max_messages is None else max_messages
+        )
+        max_age_seconds = (
+            settings.context_max_age_seconds
+            if max_age_seconds is None
+            else max_age_seconds
+        )
+        max_check_rounds = (
+            settings.context_max_check_rounds
+            if max_check_rounds is None
+            else max_check_rounds
+        )
+        max_tokens = settings.context_max_tokens if max_tokens is None else max_tokens
+        max_chars = settings.context_max_chars if max_chars is None else max_chars
+
         now = time.time()
         usage = ZERO_USAGE
         candidates = [
             message
             for message in history.before(chat_id, trigger_message_id)
-            if self._within_age(message, now)
+            if self._within_age(message, now, max_age_seconds)
         ]
-        if len(candidates) > self._settings.context_max_messages:
-            candidates = candidates[-self._settings.context_max_messages :]
+        if len(candidates) > max_messages:
+            candidates = candidates[-max_messages:]
 
         selected: dict[int, ChatMessage] = {}
 
@@ -85,12 +110,12 @@ class ContextManager:
             ordered = [selected[key] for key in sorted(selected)]
             return format_transcript(
                 ordered,
-                max_chars=self._settings.context_max_chars,
-                max_tokens=self._settings.context_max_tokens,
+                max_chars=max_chars,
+                max_tokens=max_tokens,
             )
 
         # Without the AI check, just take the most recent messages.
-        if not self._settings.context_check_with_ai:
+        if not settings.context_check_with_ai:
             for message in candidates:
                 selected.setdefault(message.message_id, message)
             return render(), usage
@@ -120,15 +145,15 @@ class ContextManager:
         remaining = list(reversed(candidates))  # newest first
         rounds = 0
 
-        while remaining and rounds < self._settings.context_max_check_rounds:
-            chunk = remaining[: self._settings.context_chunk_size]
-            remaining = remaining[self._settings.context_chunk_size :]
+        while remaining and rounds < max_check_rounds:
+            chunk = remaining[: settings.context_chunk_size]
+            remaining = remaining[settings.context_chunk_size :]
             for message in chunk:
                 selected.setdefault(message.message_id, message)
 
             rounds += 1
             context = render()
-            if self._is_full(context):
+            if self._is_full(context, max_chars, max_tokens):
                 break
             if await is_enough():
                 break
