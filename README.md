@@ -411,12 +411,20 @@ profiles**, while global owner-enforced hard limits always take precedence.
 
 ## Configuration
 
-All settings live in `.env` (see `.env.example` for comments).
+All settings live in `.env` (see `.env.example` for annotated examples). The
+tables below group them by area.
+
+### Required
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | *(empty)* | BotFather token. Required. |
 | `AI_API_KEY` | *(empty)* | AI provider key. Required. |
+
+### AI API
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
 | `AI_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible endpoint. |
 | `AI_MODEL` | `gpt-4o-mini` | Model name. |
 | `AI_SYSTEM_PROMPT` | helpful group assistant | Base system prompt. |
@@ -427,6 +435,11 @@ All settings live in `.env` (see `.env.example` for comments).
 | `TOKEN_COUNTER_BACKEND` | `auto` | `auto` / `tiktoken` / `chars` input token counting backend. |
 | `ESTIMATE_CHARS_PER_TOKEN` | `4` | Characters-per-token ratio for the dependency-free estimate. |
 | `AI_TEMPERATURE` | `0.7` | Sampling temperature. |
+
+### Context gathering
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
 | `CONTEXT_CHECK_WITH_AI` | `true` | Ask the model whether context is sufficient. |
 | `CONTEXT_MAX_MESSAGES` | `60` | Max previous messages considered by the context mode. |
 | `CONTEXT_CHUNK_SIZE` | `12` | Messages added per sufficiency check. |
@@ -434,12 +447,27 @@ All settings live in `.env` (see `.env.example` for comments).
 | `CONTEXT_MAX_CHARS` | `12000` | Character budget for context. |
 | `CONTEXT_MAX_TOKENS` | `2500` | Coarse token budget for context (~4 chars/token). |
 | `CONTEXT_MAX_AGE_SECONDS` | `86400` | Drop messages older than this many seconds; `0` disables. |
+
+### Chat history and `/reset`
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
 | `HISTORY_MAX_MESSAGES` | `300` | Messages kept in memory per chat. |
 | `RESET_CHAT_TYPES` | `private` | Comma/space-separated chat types (`private`, `group`, `supergroup`, `channel`) where `/reset` is allowed. |
+
+### Spam protection
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
 | `REJECT_WHILE_BUSY` | `true` | Reject new prompts while a chat is busy. |
 | `BUSY_NOTICE_COOLDOWN` | `15` | Seconds between busy notices per chat. |
 | `USER_COOLDOWN_SECONDS` | `5` | Per-user cooldown after a request finishes. |
 | `MAX_CONCURRENT_REQUESTS` | `4` | Max chats using the AI API at once. |
+
+### Rate limiting
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
 | `RATE_LIMIT_USER_REQUESTS_PER_MINUTE` | `10` | Requests/min per user; `0` disables. |
 | `RATE_LIMIT_CHAT_REQUESTS_PER_MINUTE` | `30` | Requests/min per chat (all members); `0` disables. |
 | `RATE_LIMIT_GLOBAL_REQUESTS_PER_MINUTE` | `0` | Requests/min across the bot; `0` disables. |
@@ -449,39 +477,13 @@ All settings live in `.env` (see `.env.example` for comments).
 | `RATE_LIMIT_GLOBAL_DAILY_TOKENS` | `0` | Daily token budget for the whole bot; `0` disables. |
 | `RATE_LIMIT_TIMEZONE` | `UTC` | IANA timezone for daily-quota reset. |
 | `RATE_LIMIT_EXEMPT_OWNER` | `true` | Owner bypasses user/chat rate limits (never global). |
-| `TEXT_MODEL` | *(falls back to `AI_MODEL`)* | Model for text/document analysis. |
-| `VISION_MODEL` | *(unset)* | Vision-capable model for image analysis; unset disables image analysis. |
-| `DOCUMENT_MODEL` | *(falls back to text route)* | Model for long document analysis. |
-| `TRANSCRIPTION_MODEL` | *(unset)* | Whisper-like model for voice transcription; unset disables transcription. |
-| `AUDIO_MODEL` | *(unset)* | Native audio-understanding model; preferred over transcription when set. |
-| `TEXT_BASE_URL` / `VISION_BASE_URL` / ... | *(falls back to `AI_BASE_URL`)* | Per-route endpoint. |
-| `TEXT_API_KEY` / `VISION_API_KEY` / ... | *(falls back to `AI_API_KEY`)* | Per-route credentials. |
-| `MAX_IMAGE_BYTES` | `10485760` | Max download size for images. |
-| `MAX_AUDIO_BYTES` / `MAX_AUDIO_DURATION_SECONDS` | `20971520` / `600` | Voice-message limits. |
-| `MAX_DOCUMENT_BYTES` / `MAX_DOCUMENT_PAGES` | `10485760` / `50` | Document limits. |
-| `MAX_EXTRACTED_TEXT_CHARS` | `20000` | Characters of extracted text sent to the model. |
-| `MAX_IMAGE_DIMENSION` | `4096` | Max width/height accepted for an image. |
-| `DOCUMENT_TEXT_EXTENSIONS` / `DOCUMENT_CODE_EXTENSIONS` | see `.env.example` | Allowlisted extensions for text-like files. |
-| `FILE_GENERATION_ENABLED` | `true,false,false,false` | `private,group,supergroup,channel` booleans. |
-| `IMAGE_GENERATION_ENABLED` | `true,false,false,false` | Per-chat-type image generation. |
-| `VIDEO_GENERATION_ENABLED` | `true,false,false,false` | Per-chat-type video generation. |
-| `GENERATED_FILE_MAX_BYTES` | `5242880` | Max size of a generated file sent to Telegram. |
-| `GENERATED_FILE_EXTENSIONS` | see `.env.example` | Allowlisted output extensions for `/file`. |
-| `IMAGE_GENERATION_MODEL` / `IMAGE_GENERATION_BASE_URL` / `IMAGE_GENERATION_API_KEY` | *(unset)* | Image generation route (unset disables `/image`). |
-| `IMAGE_GENERATION_SIZE` | `1024x1024` | Output size for `/image`. |
-| `IMAGE_GENERATION_COST_ESTIMATE` | `0` | Flat amount reserved from the budget per `/image` call. |
-| `VIDEO_GENERATION_MODEL` / `VIDEO_GENERATION_BASE_URL` / `VIDEO_GENERATION_API_KEY` | *(unset)* | Video generation route (unset disables `/video`). |
-| `VIDEO_GENERATION_SIZE` / `VIDEO_GENERATION_MAX_SECONDS` | `1280x720` / `8` | Video format limits. |
-| `VIDEO_GENERATION_POLL_SECONDS` / `VIDEO_GENERATION_TIMEOUT_SECONDS` | `5` / `600` | Polling cadence and overall timeout. |
-| `VIDEO_GENERATION_COST_ESTIMATE` | `0` | Flat amount reserved from the budget per `/video` call. |
-| `MAX_GENERATION_PROMPT_CHARS` | `1000` | Max characters accepted as a `/image`/`/video` prompt. |
-| `WEB_SEARCH_ENABLED` | `false` | Master switch for `/search`. |
-| `WEB_SEARCH_MODE` | `explicit` | `explicit` = only `/search`; `automatic` reserved. |
-| `WEB_SEARCH_BASE_URL` | *(unset)* | SearXNG-compatible JSON endpoint; required for search. |
-| `WEB_SEARCH_MAX_RESULTS` / `WEB_SEARCH_MAX_FETCHES` / `WEB_SEARCH_MAX_BYTES` | `5` / `2` / `200000` | Result and page-fetch limits. |
-| `WEB_SEARCH_FETCH_PAGES` / `WEB_SEARCH_TIMEOUT_SECONDS` | `true` / `15` | Fetch and parse top result pages (SSRF-screened). |
-| `WEB_SEARCH_COST_ESTIMATE` | `0` | Flat amount reserved from the budget per `/search`. |
-| `ATTACHMENT_COST_ESTIMATE` | `0` | Flat amount reserved from the budget per analyzed attachment. |
+
+### Financial budget
+
+Per-feature `*_COST_ESTIMATE` values are listed with their features below.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
 | `AI_PROVIDER` | `default` | Label for the pricing record (logging/audit). |
 | `PRICING_VERSION` | `1` | Version tag for the pricing configuration. |
 | `AI_INPUT_PRICE_PER_MTOK` | `0.15` | Price per million input tokens. |
@@ -490,17 +492,37 @@ All settings live in `.env` (see `.env.example` for comments).
 | `BUDGET_USER` | `0` | Per-user monetary budget; `0` disables. |
 | `BUDGET_CHAT` | `0` | Per-chat monetary budget; `0` disables. |
 | `BUDGET_GLOBAL` | `0` | Global monetary budget; `0` disables. |
+
+### Authorization
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
 | `ALLOWED_USER_IDS` | *(empty)* | Comma/space-separated user IDs allowed to use the bot. Seeds `allowlist.json` on first run. |
 | `ALLOWED_CHAT_IDS` | *(empty)* | Comma/space-separated chat IDs allowed to use the bot (groups are negative). Seeds `allowlist.json` on first run. |
 | `OWNER_USER_ID` | *(empty)* | Numeric owner ID; bypasses allowlists and can use admin commands. |
 | `ALLOWLIST_FILE` | `allowlist.json` | Path to the runtime-editable JSON allowlist file. |
 | `REQUIRE_USER_AND_CHAT` | `false` | Require both user and chat allowlisting (instead of either). |
 | `ALLOWLIST_RELOAD_SECONDS` | `5` | How often to re-read `allowlist.json`; `0` disables hot reload. |
+
+### Prompt-injection defense
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
 | `PROMPT_INJECTION_ENABLED` | `true` | Enable the advisory prompt-injection detector. |
 | `PROMPT_INJECTION_BLOCK` | `true` | Refuse `BLOCKED` requests. `false` downgrades them to `SUSPICIOUS` (restrict + log). |
 | `PROMPT_INJECTION_STRIP_CONTEXT` | `true` | Drop conversation context when the prompt or context is `SUSPICIOUS`. |
 | `PROMPT_INJECTION_MAX_CHARS` | `4000` | Character bound on text analysed per check. |
+
+### Tool security
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
 | `TOOL_MAX_ARGUMENT_CHARS` | `256` | Max length of a string argument to a privileged (admin) operation. |
+
+### Monitoring
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
 | `MONITOR_MAX_EVENTS` | `1000` | In-memory retention for per-request records. |
 | `MONITOR_ALERT_COOLDOWN_SECONDS` | `60` | Min seconds between repeated anomaly alerts. |
 | `MONITOR_ANOMALY_WINDOW_SECONDS` | `60` | Sliding window for anomaly rules. |
@@ -508,7 +530,86 @@ All settings live in `.env` (see `.env.example` for comments).
 | `MONITOR_ANOMALY_MAX_ERROR_RATE` | `0` | Error-rate anomaly threshold; `0` disables. |
 | `MONITOR_ANOMALY_MAX_INJECTION_RATE` | `0` | Injection-rate anomaly threshold; `0` disables. |
 | `MONITOR_ANOMALY_MAX_COST_PER_MINUTE` | `0` | Cost-rate anomaly threshold; `0` disables. |
+
+### Logging
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`. |
+
+### Multimodal routes
+
+Each capability is routed independently; a capability is available only when
+its model is set. Unset route credentials fall back to `AI_BASE_URL` /
+`AI_API_KEY`.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `TEXT_MODEL` / `TEXT_PROVIDER` | *(falls back to `AI_MODEL` / `AI_PROVIDER`)* | Model and provider for text/document analysis. |
+| `TEXT_BASE_URL` / `TEXT_API_KEY` | *(falls back to `AI_BASE_URL` / `AI_API_KEY`)* | Text route endpoint and credentials. |
+| `VISION_MODEL` / `VISION_PROVIDER` | *(unset)* | Vision-capable model for image analysis; unset disables image analysis. |
+| `VISION_BASE_URL` / `VISION_API_KEY` | *(falls back to `AI_BASE_URL` / `AI_API_KEY`)* | Vision route endpoint and credentials. |
+| `DOCUMENT_MODEL` / `DOCUMENT_PROVIDER` | *(falls back to the text route)* | Model and provider for long document analysis. |
+| `DOCUMENT_BASE_URL` / `DOCUMENT_API_KEY` | *(falls back to `AI_BASE_URL` / `AI_API_KEY`)* | Document route endpoint and credentials. |
+| `TRANSCRIPTION_MODEL` / `TRANSCRIPTION_PROVIDER` | *(unset)* | Whisper-like model for voice transcription; unset disables transcription. |
+| `TRANSCRIPTION_BASE_URL` / `TRANSCRIPTION_API_KEY` | *(falls back to `AI_BASE_URL` / `AI_API_KEY`)* | Transcription endpoint and credentials. |
+| `AUDIO_MODEL` / `AUDIO_PROVIDER` | *(unset)* | Native audio-understanding model; preferred over transcription when set. |
+| `AUDIO_BASE_URL` / `AUDIO_API_KEY` | *(falls back to `AI_BASE_URL` / `AI_API_KEY`)* | Audio-understanding endpoint and credentials. |
+
+### Attachment limits
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `MAX_IMAGE_BYTES` | `10485760` | Max download size for images. |
+| `MAX_AUDIO_BYTES` / `MAX_AUDIO_DURATION_SECONDS` | `20971520` / `600` | Voice-message limits. |
+| `MAX_DOCUMENT_BYTES` / `MAX_DOCUMENT_PAGES` | `10485760` / `50` | Document limits. |
+| `MAX_EXTRACTED_TEXT_CHARS` | `20000` | Characters of extracted text sent to the model. |
+| `MAX_IMAGE_DIMENSION` | `4096` | Max width/height accepted for an image. |
+| `MAX_VIDEO_BYTES` | `52428800` | Max download size for video attachments. |
+| `MAX_IMAGES_PER_REQUEST` / `MAX_FILES_PER_REQUEST` | `1` / `1` | Attachments processed per request. |
+| `MAX_DOCUMENT_INPUT_TOKENS` | `12000` | Token ceiling for document input. |
+| `DOCUMENT_TEXT_EXTENSIONS` / `DOCUMENT_CODE_EXTENSIONS` | see `.env.example` | Allowlisted extensions for text-like files. |
+| `AUDIO_OTHER_ENABLED` | `false` | Process non-voice audio attachments. |
+| `IMAGE_PROCESSING_TIMEOUT_SECONDS` / `DOCUMENT_PROCESSING_TIMEOUT_SECONDS` / `AUDIO_PROCESSING_TIMEOUT_SECONDS` | `120` / `120` / `300` | Per-attachment processing timeouts. |
+| `ATTACHMENT_DOWNLOAD_TIMEOUT_SECONDS` | `60` | Timeout for downloading a Telegram attachment. |
+| `ATTACHMENT_COST_ESTIMATE` | `0` | Flat amount reserved from the budget per analyzed attachment. |
+
+### Generation (`/file`, `/image`, `/video`, `/audio`)
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `FILE_GENERATION_ENABLED` | `true,false,false,false` | `private,group,supergroup,channel` booleans. |
+| `IMAGE_GENERATION_ENABLED` | `true,false,false,false` | Per-chat-type image generation. |
+| `VIDEO_GENERATION_ENABLED` | `true,false,false,false` | Per-chat-type video generation. |
+| `AUDIO_GENERATION_ENABLED` | `false` | Enable speech generation; requires `AUDIO_GENERATION_MODEL`. |
+| `GENERATED_FILE_MAX_BYTES` | `5242880` | Max size of a generated file sent to Telegram. |
+| `GENERATED_FILE_EXTENSIONS` | see `.env.example` | Allowlisted output extensions for `/file`. |
+| `IMAGE_GENERATION_MODEL` / `IMAGE_GENERATION_PROVIDER` / `IMAGE_GENERATION_BASE_URL` / `IMAGE_GENERATION_API_KEY` | *(unset)* | Image generation route (unset disables `/image`). |
+| `IMAGE_GENERATION_SIZE` | `1024x1024` | Output size for `/image`. |
+| `IMAGE_GENERATION_TIMEOUT_SECONDS` | `120` | Image generation timeout. |
+| `IMAGE_GENERATION_COST_ESTIMATE` | `0` | Flat amount reserved from the budget per `/image` call. |
+| `VIDEO_GENERATION_MODEL` / `VIDEO_GENERATION_PROVIDER` / `VIDEO_GENERATION_BASE_URL` / `VIDEO_GENERATION_API_KEY` | *(unset)* | Video generation route (unset disables `/video`). |
+| `VIDEO_GENERATION_SIZE` / `VIDEO_GENERATION_MAX_SECONDS` | `1280x720` / `8` | Video format limits. |
+| `VIDEO_GENERATION_POLL_SECONDS` / `VIDEO_GENERATION_TIMEOUT_SECONDS` | `5` / `600` | Polling cadence and overall timeout. |
+| `VIDEO_GENERATION_COST_ESTIMATE` | `0` | Flat amount reserved from the budget per `/video` call. |
+| `AUDIO_GENERATION_MODEL` / `AUDIO_GENERATION_PROVIDER` / `AUDIO_GENERATION_BASE_URL` / `AUDIO_GENERATION_API_KEY` | *(unset)* | Speech generation route (unset disables `/audio`). |
+| `AUDIO_GENERATION_VOICE` / `AUDIO_GENERATION_FORMAT` | `alloy` / `mp3` | Voice and output format for speech generation. |
+| `AUDIO_GENERATION_MAX_OUTPUT_BYTES` | `10485760` | Max size of a generated audio file. |
+| `AUDIO_GENERATION_COST_ESTIMATE` | `0` | Flat amount reserved from the budget per `/audio` call. |
+| `MAX_GENERATION_PROMPT_CHARS` | `1000` | Max characters accepted as a `/image`/`/video` prompt. |
+
+### Web search
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `WEB_SEARCH_ENABLED` | `false` | Master switch for `/search`. |
+| `WEB_SEARCH_MODE` | `explicit` | `off` disables; `explicit` = only `/search`; `automatic` reserved. |
+| `WEB_SEARCH_PROVIDER` | *(empty)* | Search provider label (`searxng` in `.env.example`). |
+| `WEB_SEARCH_BASE_URL` | *(unset)* | SearXNG-compatible JSON endpoint; required for search. |
+| `WEB_SEARCH_API_KEY` | *(unset)* | Optional provider credential. |
+| `WEB_SEARCH_MAX_RESULTS` / `WEB_SEARCH_MAX_FETCHES` / `WEB_SEARCH_MAX_BYTES` | `5` / `2` / `200000` | Result and page-fetch limits. |
+| `WEB_SEARCH_FETCH_PAGES` / `WEB_SEARCH_TIMEOUT_SECONDS` | `true` / `15` | Fetch and parse top result pages (SSRF-screened). |
+| `WEB_SEARCH_COST_ESTIMATE` | `0` | Flat amount reserved from the budget per `/search`. |
 
 ## Notes and limitations
 

@@ -4,22 +4,26 @@ Guidance for AI agents working in this repository.
 
 ## What this project is
 
-A small, dependency-light Telegram bot that answers in two modes (context-aware
-and no-context) plus a `/reset` command:
+A Telegram bot with context-aware and no-context modes, plus multimodal capabilities:
 
 | Trigger | Behaviour |
 | --- | --- |
-| `@bot <question>` (groups) / any message (private) | Gathers recent chat context (newest first), asks the AI after each chunk whether the context is sufficient, stops at the first `SUFFICIENT`, then answers. |
+| `@bot <question>` (groups) / any message (private) | Context-aware: gathers recent chat context, checks sufficiency, answers. |
+| `/ai <question>` | Context-aware alias (shorter than mention, works in groups). |
 | `/nc <question>` | No-context mode: answers only the current prompt. |
-| `/reset` | Clears the chat's recorded history (allowed chat types via `RESET_CHAT_TYPES`). |
+| `/reset` | Clears the chat's recorded history (chat types via `RESET_CHAT_TYPES`). |
+| `/image <prompt>` | Generate an image (if enabled for this chat type). |
+| `/video <prompt>` | Generate a video (async job, if enabled for this chat type). |
+| `/file <name.ext> <prompt>` | Generate a document (text/code/DOCX/PDF). |
+| `/search <query>` | Web search with cited sources (if enabled). |
+| `/audio` / `/speech <text>` | Generate speech audio (TTS, if enabled). |
 
-In groups the bot stays silent for every other message; it only records them so
-the context mode has something to work with.
+In groups the bot stays silent for non-trigger messages; it only records them for context.
 
 - **Python 3.10+** (Docker image uses 3.12).
 - Single async process, **all state in memory** (restart clears history).
 - Async I/O via `asyncio` and `python-telegram-bot` (v21).
-- AI via any **OpenAI-compatible** chat-completions API (`openai` client).
+- AI via any **OpenAI-compatible** chat-completions API (`openai` client ≥2.0 for video/speech).
 
 ## Commands
 
@@ -43,14 +47,18 @@ docker run --rm --env-file .env telegram-ai-bot
 | `config.py` | `Settings` frozen dataclass, loaded from `.env` via `Settings.from_env()`. |
 | `access.py` | TS-01: `AllowlistStore`, `authorize()` policy, owner admin command parsing. |
 | `ai_client.py` | `AIClient` wrapper over `openai.AsyncOpenAI`; raises `AIError`. |
-| `context.py` | TS-04: `ContextManager` bounded context assembly (selection, sufficiency loop, transcript rendering). |
+| `attachments.py` | Attachment selection, validation, download. |
+| `documents.py` | Document extraction (PDF/DOCX/text/code) and file generation. |
+| `websearch.py` | Web search provider + bounded page fetch with SSRF protection. |
+| `multimodal.py` | Capability routing, provider adapters (vision, document, audio, image/video/speech generation). |
+| `context.py` | TS-04: `ContextManager` bounded context assembly (selection, sufficiency loop). |
 | `history.py` | `ChatHistory` in-memory per-chat ring buffer; `ChatMessage` dataclass. |
 | `spam_guard.py` | `SpamGuard`: busy gating, per-user cooldown, global semaphore. |
-| `rate_limit.py` | TS-06: `RateLimiter` (request frequency, per-user concurrency, daily token quotas, emergency shutdown). |
+| `rate_limit.py` | TS-06: `RateLimiter` (frequency, concurrency, daily tokens, emergency shutdown). |
 | `finance.py` | TS-07: `Pricing`, `FinancialBudget` (atomic cost reservation/reconciliation), `BudgetExceeded`. |
-| `tool_security.py` | TS-09: `ToolRegistry`, `ToolGate` (allowlist, schema validation, authorization, audit) for external actions. |
+| `tool_security.py` | TS-09: `ToolRegistry`, `ToolGate` (allowlist, schema validation, authorization, audit). |
 | `monitoring.py` | TS-10: `Monitor`, `MetricsStore`, `AnomalyDetector` (per-request records, aggregates, alerts). |
-| `profiles.py` | TS-11: `ProfileManager`, `Profile`, resolver (named security profiles with most-restrictive precedence). |
+| `profiles.py` | TS-11: `ProfileManager`, `Profile`, resolver (named security profiles). |
 | `utils.py` | `parse_trigger`, `split_message`, `format_transcript`, `estimate_tokens`. |
 | `tests/` | `unittest` suites mirroring the modules above. |
 
