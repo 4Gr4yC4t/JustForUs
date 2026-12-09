@@ -45,22 +45,26 @@ docker run --rm --env-file .env telegram-ai-bot
 | --- | --- |
 | `bot.py` | Entry point, update handler, answer sending. |
 | `config.py` | `Settings` frozen dataclass, loaded from `.env` via `Settings.from_env()`. |
-| `access.py` | TS-01: `AllowlistStore`, `authorize()` policy, owner admin command parsing. |
+| `access.py` | `AllowlistStore`, `authorize()` policy, owner admin command parsing. |
 | `ai_client.py` | `AIClient` wrapper over `openai.AsyncOpenAI`; raises `AIError`. |
 | `attachments.py` | Attachment selection, validation, download. |
 | `documents.py` | Document extraction (PDF/DOCX/text/code) and file generation. |
 | `websearch.py` | Web search provider + bounded page fetch with SSRF protection. |
 | `multimodal.py` | Capability routing, provider adapters (vision, document, audio, image/video/speech generation). |
-| `context.py` | TS-04: `ContextManager` bounded context assembly (selection, sufficiency loop). |
+| `context.py` | `ContextManager` bounded context assembly (selection, sufficiency loop). |
 | `history.py` | `ChatHistory` in-memory per-chat ring buffer; `ChatMessage` dataclass. |
 | `spam_guard.py` | `SpamGuard`: busy gating, per-user cooldown, global semaphore. |
-| `rate_limit.py` | TS-06: `RateLimiter` (frequency, concurrency, daily tokens, emergency shutdown). |
-| `finance.py` | TS-07: `Pricing`, `FinancialBudget` (atomic cost reservation/reconciliation), `BudgetExceeded`. |
-| `tool_security.py` | TS-09: `ToolRegistry`, `ToolGate` (allowlist, schema validation, authorization, audit). |
-| `monitoring.py` | TS-10: `Monitor`, `MetricsStore`, `AnomalyDetector` (per-request records, aggregates, alerts). |
-| `profiles.py` | TS-11: `ProfileManager`, `Profile`, resolver (named security profiles). |
+| `rate_limit.py` | `RateLimiter` (frequency, concurrency, daily tokens, emergency shutdown). |
+| `finance.py` | `Pricing`, `FinancialBudget` (atomic cost reservation/reconciliation), `BudgetExceeded`. |
+| `tool_security.py` | `ToolRegistry`, `ToolGate` (allowlist, schema validation, authorization, audit). |
+| `monitoring.py` | `Monitor`, `MetricsStore`, `AnomalyDetector` (per-request records, aggregates, alerts). |
+| `profiles.py` | `ProfileManager`, `Profile`, resolver (named security profiles). |
+| `prompt_injection.py` | `PromptInjectionDetector` (advisory detection, `SAFE`/`SUSPICIOUS`/`BLOCKED` outcomes). |
+| `token_budget.py` | `TokenCounter`, `truncate_context_to_tokens` (tiktoken/char fallback, per-message overhead). |
 | `utils.py` | `parse_trigger`, `split_message`, `format_transcript`, `estimate_tokens`. |
 | `tests/` | `unittest` suites mirroring the modules above. |
+
+> **Note:** This module map intentionally avoids referencing `TSs/*` documents (e.g., TS-01, TS-04, TS-06, etc.) because those specification documents are temporary and gitignored. All design rationale lives in the code, docstrings, and this `AGENTS.md`.
 
 ## Request flow
 
@@ -89,7 +93,7 @@ docker run --rm --env-file .env telegram-ai-bot
 Shared singletons (`settings`, `history`, `ai`, `context`, `chat_locks`,
 `spam_guard`, `rate_limiter`, `budget`, `tool_gate`, `monitor`, `profiles`) live
 in `application.bot_data`, set up in `main()`. Owner admin commands are routed
-through the `tool_gate` (TS-09) for allowlist/schema validation, authorization,
+through the `tool_gate` for allowlist/schema validation, authorization,
 and audit before they mutate state.
 
 ## Concurrency & safety invariants
@@ -121,14 +125,14 @@ implemented in `config.py` (with typed helpers `_env`, `_int_env`, `_float_env`,
   failure rather than leaking `openai` exceptions.
 - Tests use `unittest` (not pytest) with lightweight `SimpleNamespace` fakes for
   Telegram messages and AI clients. Run them after any behavior change. The
-  TS-12 adversarial suite (`tests/test_adversarial.py`) and its regression
+  adversarial suite (`tests/test_adversarial.py`) and its regression
   corpus (`tests/adversarial_corpus.py`) must be extended whenever a new
   injection/abuse case is identified.
 
 ## Gotchas
 
 - History is in memory only; there is no database. Persistence is explicitly
-  out of scope unless the user asks for it. **Exception (TS-01):** the
+  out of scope unless the user asks for it. **Exception:** the
   allowlist persists in `allowlist.json` (runtime-editable, gitignored); this
   is the one piece of durable state, added because revocation and runtime
   updates need to survive restarts.
