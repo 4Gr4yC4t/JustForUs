@@ -194,7 +194,6 @@ class Settings:
     budget_user: float
     budget_chat: float
     budget_global: float
-    context_check_with_ai: bool
     context_max_messages: int
     context_chunk_size: int
     context_max_check_rounds: int
@@ -370,7 +369,6 @@ class Settings:
             budget_user=_float_env("BUDGET_USER", 0.0),
             budget_chat=_float_env("BUDGET_CHAT", 0.0),
             budget_global=_float_env("BUDGET_GLOBAL", 0.0),
-            context_check_with_ai=_bool_env("CONTEXT_CHECK_WITH_AI", True),
             context_max_messages=_int_env("CONTEXT_MAX_MESSAGES", 60),
             context_chunk_size=_int_env("CONTEXT_CHUNK_SIZE", 12),
             context_max_check_rounds=_int_env("CONTEXT_MAX_CHECK_ROUNDS", 6),

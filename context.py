@@ -62,12 +62,18 @@ class ContextManager:
         max_check_rounds: int | None = None,
         max_tokens: int | None = None,
         max_chars: int | None = None,
+        check_sufficiency: bool = True,
     ) -> tuple[str, TokenUsage]:
         """Assemble the context transcript for a single context-mode request.
 
         The optional ``max_*`` arguments override the global configuration for
         this call (used by the security-profile resolver, TS-11); ``None`` keeps
         the configured value.
+
+        When ``check_sufficiency`` is ``True`` (default), the method iteratively
+        builds context and asks the model after each chunk whether the context
+        is sufficient. When ``False``, it gathers all available context up to
+        the hard limits in a single pass (no extra AI calls).
 
         Returns ``(context, usage)`` where ``usage`` is the token usage consumed
         by any model-assisted sufficiency checks, so the caller can account it
@@ -114,8 +120,8 @@ class ContextManager:
                 max_tokens=max_tokens,
             )
 
-        # Without the AI check, just take the most recent messages.
-        if not settings.context_check_with_ai:
+        # All-context mode: gather everything up to hard limits, no AI checks.
+        if not check_sufficiency:
             for message in candidates:
                 selected.setdefault(message.message_id, message)
             return render(), usage

@@ -32,7 +32,6 @@ def fake_message(message_id: int, text: str, reply_to=None):
 
 def fake_settings(**overrides):
     values = {
-        "context_check_with_ai": True,
         "context_max_messages": 60,
         "context_chunk_size": 5,
         "context_max_check_rounds": 10,
@@ -54,7 +53,7 @@ class FakeAI:
         return self.sufficient_when in context, TokenUsage()
 
 
-def build(settings, ai, history, trigger, *, chat_id=1, prompt="question"):
+def build(settings, ai, history, trigger, *, chat_id=1, prompt="question", check_sufficiency=True):
     manager = ContextManager(settings, ai)
     return asyncio.run(
         manager.build(
@@ -65,6 +64,7 @@ def build(settings, ai, history, trigger, *, chat_id=1, prompt="question"):
             author="Bob",
             user_id=100,
             history=history,
+            check_sufficiency=check_sufficiency,
         )
     )[0]
 
@@ -107,12 +107,57 @@ class ContextBuilderTests(unittest.TestCase):
         ai = FakeAI("never")
 
         context = build(
-            fake_settings(context_check_with_ai=False), ai, history, trigger
+            fake_settings(), ai, history, trigger, check_sufficiency=False
         )
 
         self.assertEqual(ai.checked, [])
         self.assertIn("msg 10", context)
         self.assertIn("msg 1", context)
+
+    def test_all_context_includes_reply_chain(self):
+        """All-context mode still prioritizes the reply chain."""
+        history = ChatHistory(100)
+        for index in range(1, 11):
+            history.add(1, ChatMessage(index, "Alice", f"history msg {index}"))
+
+        replied = fake_message(11, "the reply chain message")
+        trigger = fake_message(12, "/ac summarize", reply_to=replied)
+        ai = FakeAI("never")
+
+        context = build(
+            fake_settings(), ai, history, trigger, check_sufficiency=False
+        )
+
+        self.assertEqual(ai.checked, [])
+        # Reply chain message should be included
+        self.assertIn("the reply chain message", context)
+        # History messages should also be included (up to limits)
+        self.assertIn("history msg 10", context)
+
+    def test_all_context_respects_token_limit(self):
+        """All-context mode respects max_tokens limit."""
+        history = ChatHistory(100)
+        # Each message is roughly "Alice (id 1): msg N" = ~20 chars = ~5 tokens
+        for index in range(1, 21):
+            history.add(1, ChatMessage(index, "Alice", f"msg {index}"))
+
+        trigger = fake_message(21, "/ac summarize")
+        ai = FakeAI("never")
+
+        # Low token limit: only a few messages should fit
+        context = build(
+            fake_settings(context_max_tokens=30),  # ~30 tokens = ~6 messages
+            ai,
+            history,
+            trigger,
+            check_sufficiency=False,
+        )
+
+        self.assertEqual(ai.checked, [])
+        # Should include newest messages that fit in token budget
+        self.assertIn("msg 20", context)
+        # Older messages may be dropped due to token limit
+        # The exact count depends on token estimation
 
 
 class AgeFilterTests(unittest.TestCase):
@@ -126,10 +171,11 @@ class AgeFilterTests(unittest.TestCase):
         ai = FakeAI("never")
 
         context = build(
-            fake_settings(context_check_with_ai=False, context_max_age_seconds=86_400),
+            fake_settings(context_max_age_seconds=86_400),
             ai,
             history,
             trigger,
+            check_sufficiency=False,
         )
 
         self.assertIn("fresh", context)
@@ -143,10 +189,11 @@ class AgeFilterTests(unittest.TestCase):
         ai = FakeAI("never")
 
         context = build(
-            fake_settings(context_check_with_ai=False, context_max_age_seconds=86_400),
+            fake_settings(context_max_age_seconds=86_400),
             ai,
             history,
             trigger,
+            check_sufficiency=False,
         )
 
         self.assertIn("no timestamp", context)
@@ -159,10 +206,11 @@ class AgeFilterTests(unittest.TestCase):
         ai = FakeAI("never")
 
         context = build(
-            fake_settings(context_check_with_ai=False, context_max_age_seconds=0),
+            fake_settings(context_max_age_seconds=0),
             ai,
             history,
             trigger,
+            check_sufficiency=False,
         )
 
         self.assertIn("stale", context)

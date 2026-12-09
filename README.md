@@ -6,8 +6,9 @@ generation, and web search). Only the capabilities you configure are enabled.
 
 | Trigger | Behaviour |
 | --- | --- |
-| `@YourBot <question>` or `/ai` (in a group) | Looks backwards through recent chat messages, checks after each chunk whether the collected context is already enough, stops checking as soon as it is, then answers. |
-| Any message (in a private chat) | Same context-aware behaviour as the group mention. |
+| `@YourBot <question>` or `/ai` (in a group) | **Context mode (iterative)**: looks backwards through recent chat messages, checks after each chunk whether the collected context is already enough, stops checking as soon as it is, then answers. |
+| `/ac <question>` | **All-context mode**: gathers all available history up to the configured limits (`CONTEXT_MAX_MESSAGES`, `CONTEXT_MAX_TOKENS`, `CONTEXT_MAX_CHARS`, `CONTEXT_MAX_AGE_SECONDS`) in a single pass — no extra AI calls for sufficiency checks. |
+| Any message (in a private chat) | Same iterative context-aware behaviour as the group mention. |
 | `/nc <question>` | No-context mode: answers only the current prompt, ignoring all previous messages. |
 | `/reset` | Clears the chat's recorded history (private chats only by default). |
 | Photo / document / voice message | Analysed when the message carries a caption or a question, in a private chat, or in a group when the bot is @-mentioned (or the message replies to the bot's trigger). |
@@ -74,12 +75,14 @@ mention the bot — plain group chatter stays private and does not reach the bot
 
 ```text
 @YourBot What did we decide about the release date?
+/ac@YourBot Summarize this entire discussion.
 /nc@YourBot Write a short poem about coffee.
 ```
 
 In a **private chat**, just type your message — every message is answered with
-context, no mention needed. Use `/nc` when you want an answer without context
-and `/reset` to clear the conversation history.
+context, no mention needed. Use `/nc` when you want an answer without context,
+`/ac` when you want the model to see the entire conversation history, and
+`/reset` to clear the conversation history.
 
 **Forwarded messages in private chats** are not auto-replied to. They are recorded
 into history so you can then send a follow-up message with instructions (e.g.
@@ -90,6 +93,7 @@ You can also reply to a message and use a command or mention:
 
 ```text
 (reply to a message) @YourBot Summarise this in one sentence
+(reply to a message) /ac
 (reply to a message) /nc
 ```
 
@@ -147,6 +151,10 @@ via `IMAGE_GENERATION_COST_ESTIMATE`, `VIDEO_GENERATION_COST_ESTIMATE` and
 
 ## How the context mode decides how much context is enough
 
+The bot has two context modes, chosen by the user per-request:
+
+### Iterative context mode (default: `@bot`, `/ai`, or any private message)
+
 1. If the trigger is a reply, the reply chain is included first.
 2. The bot adds previous messages in chunks, newest first.
 3. After each chunk it asks the AI:
@@ -158,8 +166,25 @@ via `IMAGE_GENERATION_COST_ESTIMATE`, `VIDEO_GENERATION_COST_ESTIMATE` and
    Messages older than `CONTEXT_MAX_AGE_SECONDS` are dropped before any context
    is built.
 
-Set `CONTEXT_CHECK_WITH_AI=false` to skip the extra checks and simply use the
-newest messages.
+**Use this when** you want a concise answer based on recent/relevant context and
+prefer fewer tokens used (the model stops gathering as soon as it has enough).
+
+---
+
+### All-context mode (`/ac <question>`)
+
+1. If the trigger is a reply, the reply chain is included first.
+2. The bot gathers **all available messages** up to the hard limits
+   (`CONTEXT_MAX_MESSAGES`, `CONTEXT_MAX_TOKENS`, `CONTEXT_MAX_CHARS`,
+   `CONTEXT_MAX_AGE_SECONDS`) in a single pass — **no AI sufficiency checks**.
+3. The final answer is generated with the full gathered context.
+
+**Use this when** you want the model to see the entire conversation (up to the
+configured limits), for example: "summarize this entire discussion",
+"what were all the decisions made in this chat?", or when the answer depends on
+details scattered across many messages. This mode uses exactly one AI call (no
+extra checks), so token usage is predictable and bounded by the configured
+limits.
 
 ## Spam protection
 
@@ -449,10 +474,9 @@ tables below group them by area.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `CONTEXT_CHECK_WITH_AI` | `true` | Ask the model whether context is sufficient. |
 | `CONTEXT_MAX_MESSAGES` | `60` | Max previous messages considered by the context mode. |
-| `CONTEXT_CHUNK_SIZE` | `12` | Messages added per sufficiency check. |
-| `CONTEXT_MAX_CHECK_ROUNDS` | `6` | Max sufficiency checks per request. |
+| `CONTEXT_CHUNK_SIZE` | `12` | Messages added per sufficiency check (iterative mode). |
+| `CONTEXT_MAX_CHECK_ROUNDS` | `6` | Max sufficiency checks per request (iterative mode). |
 | `CONTEXT_MAX_CHARS` | `12000` | Character budget for context. |
 | `CONTEXT_MAX_TOKENS` | `2500` | Coarse token budget for context (~4 chars/token). |
 | `CONTEXT_MAX_AGE_SECONDS` | `86400` | Drop messages older than this many seconds; `0` disables. |

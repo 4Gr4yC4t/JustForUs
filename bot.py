@@ -1495,7 +1495,8 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             return
         await message.reply_text(
             "Usage:\n"
-            f"@{context.bot.username} <question> - answer using recent chat context\n"
+            f"@{context.bot.username} <question> - answer using recent chat context (iterative)\n"
+            "/ac <question> - answer using ALL available chat context (no iterative checks)\n"
             "/nc <question> - answer without any context\n"
             "/reset - clear this chat's history\n"
             "/image <prompt> - generate an image (if enabled)\n"
@@ -1504,7 +1505,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             "/search <query> - search the web (if enabled)\n"
             "/audio <text> - generate speech audio (if enabled)\n"
             "/speech <text> - generate speech audio (if enabled)\n"
-            "/ai <question> - answer using recent chat context (if enabled)\n\n"
+            "/ai <question> - answer using recent chat context (iterative)\n\n"
             "In a private chat, just type your message or use /ai."
         )
         return
@@ -1645,6 +1646,10 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             try:
                 async with guard.semaphore:
                     total_usage = ZERO_USAGE
+                    # Determine whether to use sufficiency checks.
+                    # Default "ai" mode uses iterative sufficiency checks.
+                    # "ac" (all-context) mode gathers all context at once, no checks.
+                    use_sufficiency = trigger.mode == "ai"
                     if (
                         trigger.mode == "nc"
                         or strip_context
@@ -1666,6 +1671,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                             max_check_rounds=effective.context_max_check_rounds,
                             max_tokens=effective.context_max_tokens,
                             max_chars=effective.context_max_chars,
+                            check_sufficiency=use_sufficiency,
                         )
                         total_usage = total_usage + check_usage
                     # Contain any injection that surfaced from the gathered

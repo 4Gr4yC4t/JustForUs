@@ -80,6 +80,24 @@ class ParseTriggerTests(unittest.TestCase):
         self.assertEqual(trigger.mode, "nc")
         self.assertEqual(trigger.prompt, "")
 
+    def test_ac_command_triggers_all_context(self):
+        trigger = parse_trigger("/ac summarize everything", "MyBot")
+        assert trigger is not None
+        self.assertEqual(trigger.mode, "ac")
+        self.assertEqual(trigger.prompt, "summarize everything")
+
+    def test_ac_command_with_mention(self):
+        trigger = parse_trigger("/ac@MyBot what happened", "MyBot")
+        assert trigger is not None
+        self.assertEqual(trigger.mode, "ac")
+        self.assertEqual(trigger.prompt, "what happened")
+
+    def test_ac_command_without_prompt(self):
+        trigger = parse_trigger("/ac", "MyBot")
+        assert trigger is not None
+        self.assertEqual(trigger.mode, "ac")
+        self.assertEqual(trigger.prompt, "")
+
 
 class SplitMessageTests(unittest.TestCase):
     def test_short_message_is_unchanged(self):
