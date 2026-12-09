@@ -9,10 +9,11 @@ from dataclasses import dataclass
 
 from history import ChatMessage
 
-# Matches "/nc" or "/reset" at the start of the message or after whitespace.
-# The optional "@BotName" suffix is supported for groups with several bots.
+# Matches "/nc", "/reset", "/image", "/video", "/file", "/search", "/audio",
+# "/speech", or "/ai" at the start of the message or after whitespace. The
+# optional "@BotName" suffix is supported for groups with several bots.
 COMMAND_RE = re.compile(
-    r"(?:^|\s)/(nc|reset)(?:@([A-Za-z0-9_]+))?(?=\s|$)",
+    r"(?:^|\s)/(nc|reset|image|video|file|search|audio|speech|ai)(?:@([A-Za-z0-9_]+))?(?=\s|$)",
     re.IGNORECASE,
 )
 
@@ -25,7 +26,7 @@ MAX_SINGLE_MESSAGE_CHARS = 4000
 
 @dataclass(frozen=True)
 class Trigger:
-    mode: str  # "ai", "nc" or "reset"
+    mode: str  # "ai", "nc", "reset", "image", "video", "file", "search", "audio", "speech" or "ai"
     prompt: str
 
 
@@ -59,6 +60,9 @@ def parse_trigger(
         mode = match.group(1).lower()
         if mode == "reset":
             return Trigger(mode=mode, prompt="")
+        if mode in {"image", "video", "file", "search", "audio", "speech", "ai"}:
+            after = text[match.end():].strip()
+            return Trigger(mode=mode, prompt=after)
 
         after = text[match.end() :].strip()
         before = text[: match.start()].strip()

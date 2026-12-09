@@ -289,6 +289,10 @@ _WORD_COMMANDS = [
         re.compile(r"^\s*/stats(?:@([A-Za-z0-9_]+))?(?:\s+(status))?(?=\s|$)", re.IGNORECASE),
         {"status": "stats"},
     ),
+    (
+        re.compile(r"^\s*/features(?:@([A-Za-z0-9_]+))?(?:\s+(status))?(?=\s|$)", re.IGNORECASE),
+        {"status": "features"},
+    ),
 ]
 
 # Admin commands must start the message (optional leading whitespace). The

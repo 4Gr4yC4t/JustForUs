@@ -238,6 +238,7 @@ def make_context(ai, *, strip_context=True):
                 "profiles": ProfileManager(settings),
                 "allowlist": store,
                 "injection": PromptInjectionDetector(),
+                "adapters": {},
             }
         ),
         bot=FakeBot(),

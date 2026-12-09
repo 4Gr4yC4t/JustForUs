@@ -91,18 +91,39 @@ class TokenCounter:
         # Conservative fallback: ceil(len / chars_per_token), never zero.
         return (len(text) + self._chars_per_token - 1) // self._chars_per_token
 
-    def count_messages(self, messages: Sequence[dict[str, str]]) -> int:
+    # Rough per-image cost used for budgeting multimodal inputs. Providers
+    # price images differently (and some reserve a fixed tile count); this is a
+    # deliberate over-estimate so multimodal requests never consume more budget
+    # than reserved.
+    IMAGE_TOKEN_ESTIMATE = 1100
+
+    def count_messages(self, messages: Sequence[dict]) -> int:
         """Count the complete input for a list of chat messages.
 
         Includes each message's content plus a fixed per-message overhead for
-        role/framing metadata, as required by TS-05.
+        role/framing metadata, as required by TS-05. Content may be a plain
+        string or a list of OpenAI-style content parts (text/image_url/...);
+        non-text parts are charged a flat estimate.
         """
         total = 0
         for message in messages:
             total += PER_MESSAGE_OVERHEAD_TOKENS
             content = message.get("content", "")
-            if content:
-                total += self.count_tokens(str(content))
+            if isinstance(content, str):
+                if content:
+                    total += self.count_tokens(content)
+                continue
+            if isinstance(content, list):
+                for part in content:
+                    if not isinstance(part, dict):
+                        continue
+                    ptype = part.get("type")
+                    if ptype == "text":
+                        total += self.count_tokens(str(part.get("text", "")))
+                    elif ptype in {"image_url", "image", "input_image"}:
+                        total += self.IMAGE_TOKEN_ESTIMATE
+                    elif ptype in {"input_audio", "audio"}:
+                        total += self.IMAGE_TOKEN_ESTIMATE
         return total
 
 

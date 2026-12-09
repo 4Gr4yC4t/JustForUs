@@ -1,13 +1,20 @@
-# Warning: vibe coded
+# ngl it's vibe coded
 
-A small Telegram bot with context-aware and no-context modes:
+A Telegram bot with context-aware and no-context modes, plus optional
+multimodal capabilities (image/document/voice understanding, file/image/video
+generation, and web search). Only the capabilities you configure are enabled.
 
 | Trigger | Behaviour |
 | --- | --- |
-| `@YourBot <question>` (in a group) | Looks backwards through recent chat messages, checks after each chunk whether the collected context is already enough, stops checking as soon as it is, then answers. |
+| `@YourBot <question>` or `/ai` (in a group) | Looks backwards through recent chat messages, checks after each chunk whether the collected context is already enough, stops checking as soon as it is, then answers. |
 | Any message (in a private chat) | Same context-aware behaviour as the group mention. |
 | `/nc <question>` | No-context mode: answers only the current prompt, ignoring all previous messages. |
 | `/reset` | Clears the chat's recorded history (private chats only by default). |
+| Photo / document / voice message | Analysed when the message carries a caption or a question, in a private chat, or in a group when the bot is @-mentioned (or the message replies to the bot's trigger). |
+| `/image <prompt>` | Generates an image — only if enabled for this chat type (default: private chats only). |
+| `/video <prompt>` | Generates a video — only if enabled for this chat type (default: private chats only). |
+| `/file <name.ext> <what to write>` | Generates a downloadable file — only if enabled for this chat type (default: private chats only). |
+| `/search <query>` | Web search with cited sources — only if `WEB_SEARCH_ENABLED=true`. |
 
 In groups the bot stays silent for every other message (it only records them so
 the context mode has something to work with).
@@ -83,6 +90,55 @@ You can also reply to a message and use a command or mention:
 
 A context reply starts with the replied message's thread, then expands backwards
 through the chat history if the model says more context is needed.
+
+## Attachments, generation and web search
+
+All of these are optional and fail closed: if a capability is not configured or
+not enabled for this chat type, the bot says so and does nothing else.
+
+**Attachments** (photo, document, voice message or audio):
+
+- In a **private chat**, send the file with a caption/question and it is
+  analysed. Send a file with no caption and the bot asks what you want to know.
+- In a **group**, the bot only looks at the attachment when the message
+  triggers it (an @-mention, or a command); otherwise it stays silent.
+- Reply to any attachment with a question (or an @-mention in a group) to ask
+  about that specific attachment.
+- Documents are parsed locally (`.txt`, `.md`, source code, `.docx`, `.pdf`).
+  Extracted text is treated as untrusted data. Voice messages are transcribed
+  (TRANSCRIPTION_MODEL) or analysed natively (AUDIO_MODEL); if neither is
+  configured the voice message is unavailable.
+- Images require `VISION_MODEL`. Analysis quality and supported formats depend
+  on that model; images are validated for type, size and dimensions first.
+
+**Generation commands** (default: private chats only, via
+`FILE_GENERATION_ENABLED` / `IMAGE_GENERATION_ENABLED` / `VIDEO_GENERATION_ENABLED`,
+each a comma-separated list in the order `private,group,supergroup,channel`):
+
+```text
+/image a watercolor fox in the rain
+/video a timelapse of clouds over the alps
+/file notes.md a summary of today's decisions
+```
+
+`/file` accepts `.md`, `.txt`, common source-code extensions, `.docx` and
+`.pdf`. The model writes the text content; the bot builds the file locally.
+
+`/video` uses an asynchronous provider job and polls until it finishes
+(configurable via `VIDEO_GENERATION_*`). Long jobs may take a while; the bot
+acknowledges the request first and sends the video when it is ready.
+
+**Web search** is disabled by default. Enable it with `WEB_SEARCH_ENABLED=true`
+and point `WEB_SEARCH_BASE_URL` at a SearXNG-compatible `/search?...&format=json`
+endpoint. `WEB_SEARCH_MODE=explicit` requires the `/search` command; `automatic`
+is reserved for future use. Fetched pages are screened for prompt injection and
+the model is instructed to cite sources; the bot appends a source list with URLs.
+
+Every one of these operations is subject to the same authorization, rate-limit,
+budget and prompt-injection controls as ordinary messages. Costs for image and
+video generation and for searches can be charged against the configured budgets
+via `IMAGE_GENERATION_COST_ESTIMATE`, `VIDEO_GENERATION_COST_ESTIMATE` and
+`WEB_SEARCH_COST_ESTIMATE` (flat amounts per call).
 
 ## How the context mode decides how much context is enough
 
@@ -393,6 +449,39 @@ All settings live in `.env` (see `.env.example` for comments).
 | `RATE_LIMIT_GLOBAL_DAILY_TOKENS` | `0` | Daily token budget for the whole bot; `0` disables. |
 | `RATE_LIMIT_TIMEZONE` | `UTC` | IANA timezone for daily-quota reset. |
 | `RATE_LIMIT_EXEMPT_OWNER` | `true` | Owner bypasses user/chat rate limits (never global). |
+| `TEXT_MODEL` | *(falls back to `AI_MODEL`)* | Model for text/document analysis. |
+| `VISION_MODEL` | *(unset)* | Vision-capable model for image analysis; unset disables image analysis. |
+| `DOCUMENT_MODEL` | *(falls back to text route)* | Model for long document analysis. |
+| `TRANSCRIPTION_MODEL` | *(unset)* | Whisper-like model for voice transcription; unset disables transcription. |
+| `AUDIO_MODEL` | *(unset)* | Native audio-understanding model; preferred over transcription when set. |
+| `TEXT_BASE_URL` / `VISION_BASE_URL` / ... | *(falls back to `AI_BASE_URL`)* | Per-route endpoint. |
+| `TEXT_API_KEY` / `VISION_API_KEY` / ... | *(falls back to `AI_API_KEY`)* | Per-route credentials. |
+| `MAX_IMAGE_BYTES` | `10485760` | Max download size for images. |
+| `MAX_AUDIO_BYTES` / `MAX_AUDIO_DURATION_SECONDS` | `20971520` / `600` | Voice-message limits. |
+| `MAX_DOCUMENT_BYTES` / `MAX_DOCUMENT_PAGES` | `10485760` / `50` | Document limits. |
+| `MAX_EXTRACTED_TEXT_CHARS` | `20000` | Characters of extracted text sent to the model. |
+| `MAX_IMAGE_DIMENSION` | `4096` | Max width/height accepted for an image. |
+| `DOCUMENT_TEXT_EXTENSIONS` / `DOCUMENT_CODE_EXTENSIONS` | see `.env.example` | Allowlisted extensions for text-like files. |
+| `FILE_GENERATION_ENABLED` | `true,false,false,false` | `private,group,supergroup,channel` booleans. |
+| `IMAGE_GENERATION_ENABLED` | `true,false,false,false` | Per-chat-type image generation. |
+| `VIDEO_GENERATION_ENABLED` | `true,false,false,false` | Per-chat-type video generation. |
+| `GENERATED_FILE_MAX_BYTES` | `5242880` | Max size of a generated file sent to Telegram. |
+| `GENERATED_FILE_EXTENSIONS` | see `.env.example` | Allowlisted output extensions for `/file`. |
+| `IMAGE_GENERATION_MODEL` / `IMAGE_GENERATION_BASE_URL` / `IMAGE_GENERATION_API_KEY` | *(unset)* | Image generation route (unset disables `/image`). |
+| `IMAGE_GENERATION_SIZE` | `1024x1024` | Output size for `/image`. |
+| `IMAGE_GENERATION_COST_ESTIMATE` | `0` | Flat amount reserved from the budget per `/image` call. |
+| `VIDEO_GENERATION_MODEL` / `VIDEO_GENERATION_BASE_URL` / `VIDEO_GENERATION_API_KEY` | *(unset)* | Video generation route (unset disables `/video`). |
+| `VIDEO_GENERATION_SIZE` / `VIDEO_GENERATION_MAX_SECONDS` | `1280x720` / `8` | Video format limits. |
+| `VIDEO_GENERATION_POLL_SECONDS` / `VIDEO_GENERATION_TIMEOUT_SECONDS` | `5` / `600` | Polling cadence and overall timeout. |
+| `VIDEO_GENERATION_COST_ESTIMATE` | `0` | Flat amount reserved from the budget per `/video` call. |
+| `MAX_GENERATION_PROMPT_CHARS` | `1000` | Max characters accepted as a `/image`/`/video` prompt. |
+| `WEB_SEARCH_ENABLED` | `false` | Master switch for `/search`. |
+| `WEB_SEARCH_MODE` | `explicit` | `explicit` = only `/search`; `automatic` reserved. |
+| `WEB_SEARCH_BASE_URL` | *(unset)* | SearXNG-compatible JSON endpoint; required for search. |
+| `WEB_SEARCH_MAX_RESULTS` / `WEB_SEARCH_MAX_FETCHES` / `WEB_SEARCH_MAX_BYTES` | `5` / `2` / `200000` | Result and page-fetch limits. |
+| `WEB_SEARCH_FETCH_PAGES` / `WEB_SEARCH_TIMEOUT_SECONDS` | `true` / `15` | Fetch and parse top result pages (SSRF-screened). |
+| `WEB_SEARCH_COST_ESTIMATE` | `0` | Flat amount reserved from the budget per `/search`. |
+| `ATTACHMENT_COST_ESTIMATE` | `0` | Flat amount reserved from the budget per analyzed attachment. |
 | `AI_PROVIDER` | `default` | Label for the pricing record (logging/audit). |
 | `PRICING_VERSION` | `1` | Version tag for the pricing configuration. |
 | `AI_INPUT_PRICE_PER_MTOK` | `0.15` | Price per million input tokens. |

@@ -50,6 +50,12 @@ class RequestRecord:
     injection_outcome: str | None = None
     rate_limit_reason: str | None = None
     budget_reason: str | None = None
+    task_category: str | None = None
+    route: str | None = None
+    input_type: str | None = None
+    detected_format: str | None = None
+    input_bytes: int | None = None
+    output_bytes: int | None = None
 
     @property
     def duration_seconds(self) -> float:
@@ -281,7 +287,8 @@ class Monitor:
         # Metadata only — never message content or credentials.
         logger.info(
             "request id=%s user=%s chat=%s model=%s provider=%s status=%s "
-            "duration=%.3f in=%s out=%s est_cost=%s act_cost=%s context_chars=%s",
+            "duration=%.3f in=%s out=%s est_cost=%s act_cost=%s context_chars=%s "
+            "task=%s route=%s input_type=%s format=%s in_bytes=%s out_bytes=%s",
             record.request_id,
             record.user_id,
             record.chat_id,
@@ -294,6 +301,12 @@ class Monitor:
             _fmt_cost(record.estimated_cost),
             _fmt_cost(record.actual_cost),
             record.context_chars,
+            record.task_category,
+            record.route,
+            record.input_type,
+            record.detected_format,
+            record.input_bytes,
+            record.output_bytes,
         )
 
 

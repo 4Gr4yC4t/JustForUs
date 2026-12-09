@@ -12,6 +12,16 @@ Context mode
 ``/reset``
     Clears the chat's recorded history.
 
+Attachments
+    Images, documents and voice messages are analysed when the message carries
+    a caption/question and either (a) it is sent in a private chat, or (b) it
+    triggers the bot in a group. Replying with a question to an attachment
+    analyses that attachment under the same addressing rules.
+
+``/image <prompt>`` / ``/video <prompt>``
+    Generate an image or video. Available only in the chat types enabled by
+    the owner (private chats by default).
+
 Run with::
 
     cp .env.example .env   # fill in TELEGRAM_BOT_TOKEN and AI_API_KEY
@@ -43,12 +53,38 @@ from access import (
     parse_admin_command,
     parse_profile_command,
 )
-from ai_client import AIClient, AIError, ZERO_USAGE
-from config import Settings
+from ai_client import AIClient, AIError, TokenUsage, ZERO_USAGE
+from attachments import (
+    select_attachment,
+    select_attachment_for_message,
+)
+from config import Settings, validate_settings
 from context import ContextManager
+from documents import (
+    ExtractionError,
+    build_generated_file,
+    extract_text,
+    sanitise_filename,
+)
 from finance import BudgetExceeded, FinancialBudget, Pricing
 from history import ChatHistory, ChatMessage
 from monitoring import AnomalyThresholds, Monitor
+from multimodal import (
+    TASK_AUDIO_GENERATION,
+    TASK_AUDIO_TRANSCRIPTION,
+    TASK_AUDIO_UNDERSTANDING,
+    TASK_DOCUMENT,
+    TASK_TEXT,
+    TASK_IMAGE_GENERATION,
+    TASK_VIDEO_GENERATION,
+    TASK_VISION,
+    ProviderError,
+    RoutingError,
+    build_adapters,
+    detect_format,
+    resolve_route,
+    sniff_image_size,
+)
 from profiles import EffectiveProfile, ProfileError, ProfileManager
 from prompt_injection import (
     OUTCOME_BLOCKED,
@@ -63,8 +99,21 @@ from rate_limit import (
 from spam_guard import SpamGuard
 from tool_security import ArgumentField, ToolGate, ToolRegistry, ToolSpec
 from utils import parse_trigger, split_message
+from websearch import SearchError, build_search_provider, fetch_page, format_results
 
 logger = logging.getLogger(__name__)
+
+class AttachmentContentError(RuntimeError):
+    """The attachment was readable as a file but its text could not be extracted."""
+
+
+class AttachmentTooLarge(RuntimeError):
+    """The attachment exceeded the configured size limit."""
+
+
+class AttachmentDownloadError(RuntimeError):
+    """The attachment could not be downloaded from Telegram."""
+
 
 MAX_REPLY_CHAIN_DEPTH = 20
 BUSY_NOTICE = "⏳ Still working on the previous request. Please wait."
@@ -73,6 +122,16 @@ RATE_LIMIT_NOTICE = "⏳ Rate limit reached. Please try again later."
 EMERGENCY_SHUTDOWN_NOTICE = "🛑 The bot is temporarily paused by the owner."
 BUDGET_NOTICE = "💳 The budget for this request has been reached. Please try again later."
 INJECTION_REFUSAL = "I can't help with that request."
+FEATURE_DISABLED_NOTICE = "This feature is not available in this chat."
+UNSUPPORTED_NOTICE = "Sorry, I can't process that file yet."
+FILE_TOO_LARGE_NOTICE = "That file is too large for me to process."
+NO_TEXT_NOTICE = "No extractable text was found in that file."
+UNSUPPORTED_IMAGE_NOTICE = "That image format isn't supported."
+VOICE_TOO_LONG_NOTICE = "That voice message is too long for me to process."
+ATTACHMENT_FAILED_NOTICE = "Sorry, I couldn't process that attachment."
+GENERATION_FAILED_NOTICE = "Sorry, the generation failed. Please try again later."
+WEB_SEARCH_UNAVAILABLE_NOTICE = "Web search is not available right now."
+ASK_WHAT_TO_DO_NOTICE = "What would you like to know?"
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +251,7 @@ def _build_tool_gate(max_argument_chars: int) -> ToolGate:
                 fields=target_field,
             )
         )
-    for action in ("list", "budget_status", "ratelimit_status", "stats"):
+    for action in ("list", "budget_status", "ratelimit_status", "stats", "features"):
         registry.register(ToolSpec(action))
     for action in ("reload", "ratelimit_on", "ratelimit_off", "budget_reset"):
         registry.register(
@@ -242,6 +301,38 @@ def _format_stats(summary: dict) -> str:
             + ", ".join(f"{uid} ({info['requests']})" for uid, info in top_users)
         )
 
+    return "\n".join(lines)
+
+
+def _format_features(settings: Settings, adapters: dict, chat_type: str | None) -> str:
+    """Report effective feature availability without exposing credentials."""
+    lines = []
+    
+    # Generation features with per-chat-type switches
+    for label, switch_name, task in (
+        ("file generation", "file_generation_enabled", TASK_TEXT),
+        ("image generation", "image_generation_enabled", TASK_IMAGE_GENERATION),
+        ("video generation", "video_generation_enabled", TASK_VIDEO_GENERATION),
+        ("speech generation", "audio_generation_enabled", TASK_AUDIO_GENERATION),
+    ):
+        switch = getattr(settings, switch_name, None)
+        enabled = switch.allows(chat_type) if hasattr(switch, "allows") else False
+        route = task in adapters or _route_ok(settings, "text" if switch_name == "file_generation_enabled" else None)
+        lines.append(f"{label}: {'enabled' if enabled and route else 'disabled'}")
+
+    # Capability features (model-based, no per-chat-type switch)
+    for label, model_attr, task in (
+        ("vision", "vision_model", TASK_VISION),
+        ("documents", "document_model", TASK_DOCUMENT),
+        ("transcription", "audio_transcription_model", TASK_AUDIO_TRANSCRIPTION),
+        ("audio understanding", "audio_understanding_model", TASK_AUDIO_UNDERSTANDING),
+        ("speech generation", "audio_generation_model", TASK_AUDIO_GENERATION),
+    ):
+        has_model = bool(getattr(settings, model_attr, ""))
+        route = task in adapters
+        lines.append(f"{label}: {'enabled' if has_model and route else 'disabled'}")
+
+    lines.append(f"web search: {'enabled' if _web_search_allowed(settings) else 'disabled'}")
     return "\n".join(lines)
 
 
@@ -322,6 +413,8 @@ async def _handle_admin_command(
     budget: FinancialBudget,
     tool_gate: ToolGate,
     monitor: Monitor,
+    settings: Settings,
+    adapters: dict,
 ) -> None:
     """Execute an owner-only admin command, silently ignoring non-owners."""
     decision = authorize(
@@ -392,6 +485,11 @@ async def _handle_admin_command(
         budget.reset()
         await message.reply_text("🔄 Budgets reset.")
         logger.info("audit budget_reset by=%s", actor)
+        return
+
+    if cmd.action == "features":
+        await message.reply_text(_format_features(settings, adapters, message.chat.type))
+        logger.info("audit features by=%s", actor)
         return
 
     if cmd.action == "stats":
@@ -533,9 +631,738 @@ def _rate_limit_notice(decision: RateLimitDecision) -> str:
     return RATE_LIMIT_NOTICE
 
 
+
+
+# ---------------------------------------------------------------------------
+# Attachment and generation helpers
+# ---------------------------------------------------------------------------
+
+_IMAGE_FORMATS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+
+
+def _attachment_marker(message: Message) -> str:
+    """Placeholder text recorded in history for an attachment message."""
+    attachment = select_attachment(message)
+    if attachment is None:
+        target = getattr(message, "reply_to_message", None)
+        attachment = select_attachment(target) if target is not None else None
+    if attachment is None:
+        return "[attachment]"
+    return f"[{attachment.kind} attachment]"
+
+
+def _switch_allows(settings, name: str, chat_type: str | None) -> bool:
+    switch = getattr(settings, name, None)
+    if switch is None:
+        return False
+    return bool(switch.allows(chat_type))
+
+
+def _setting(settings: Settings, name: str, default):
+    return getattr(settings, name, default)
+
+
+def _web_search_allowed(settings: Settings) -> bool:
+    if not settings.web_search_enabled:
+        return False
+    if settings.web_search_mode not in {"explicit", "automatic"}:
+        return False
+    return bool(settings.web_search_provider and settings.web_search_base_url)
+
+
+def _validate_image_bytes(data: bytes, settings: Settings) -> str | None:
+    """Validate image payload; return an error message or ``None`` if OK."""
+    if len(data) > settings.max_image_bytes:
+        return FILE_TOO_LARGE_NOTICE
+    ext = detect_format(None, data, _IMAGE_FORMATS)
+    if ext not in _IMAGE_FORMATS:
+        return UNSUPPORTED_IMAGE_NOTICE
+    dims = sniff_image_size(data)
+    if dims is None:
+        return UNSUPPORTED_IMAGE_NOTICE
+    width, height = dims
+    if width <= 0 or height <= 0:
+        return UNSUPPORTED_IMAGE_NOTICE
+    if max(width, height) > settings.max_image_dimension:
+        return FILE_TOO_LARGE_NOTICE
+    return None
+
+
+def _sniff_image_mime(data: bytes) -> str:
+    ext = detect_format(None, data, _IMAGE_FORMATS) or ".png"
+    return {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".gif": "image/gif",
+        ".webp": "image/webp",
+    }.get(ext, "image/png")
+
+
+async def _download_attachment(
+    bot, attachment, settings: Settings
+) -> bytes:
+    """Download an attachment within the configured size cap."""
+    try:
+        tg_file = await bot.get_file(attachment.file_id)
+    except Exception as exc:
+        logger.warning("Telegram getFile failed: %s", exc)
+        raise AttachmentDownloadError("could not fetch the file from Telegram") from exc
+    declared = getattr(tg_file, "file_size", None) or attachment.declared_size
+    if declared is not None and declared > _max_attachment_bytes(attachment, settings):
+        raise AttachmentTooLarge("declared attachment size exceeds the configured limit")
+    try:
+        data = await asyncio.wait_for(
+            tg_file.download_as_bytearray(),
+            timeout=getattr(settings, "attachment_download_timeout_seconds", 60.0),
+        )
+    except Exception as exc:
+        logger.warning("Telegram file download failed: %s", exc)
+        raise AttachmentDownloadError("could not download the attachment") from exc
+    if len(data) > _max_attachment_bytes(attachment, settings):
+        raise AttachmentTooLarge("attachment exceeds the configured size limit")
+    return bytes(data)
+
+
+def _attachment_timeout(attachment, settings: Settings) -> float:
+    if attachment.kind == "image":
+        return getattr(settings, "image_processing_timeout_seconds", 120.0)
+    if attachment.kind in {"voice", "audio"}:
+        return getattr(settings, "audio_processing_timeout_seconds", 300.0)
+    return getattr(settings, "document_processing_timeout_seconds", 120.0)
+
+
+def _max_attachment_bytes(attachment, settings: Settings) -> int:
+    if attachment.kind == "image":
+        return settings.max_image_bytes
+    if attachment.kind in {"voice", "audio"}:
+        return settings.max_audio_bytes
+    return settings.max_document_bytes
+
+
+async def _send_document_bytes(
+    message: Message,
+    data: bytes,
+    filename: str,
+    caption: str | None = None,
+) -> None:
+    from telegram import InputFile
+
+    await message.reply_document(
+        document=InputFile(data, filename=filename),
+        caption=caption,
+    )
+
+
+async def _send_photo_bytes(
+    message: Message,
+    data: bytes,
+    filename: str = "image.png",
+    caption: str | None = None,
+) -> None:
+    from telegram import InputFile
+
+    await message.reply_photo(photo=InputFile(data, filename=filename), caption=caption)
+
+
+async def _send_video_bytes(
+    message: Message,
+    data: bytes,
+    filename: str = "video.mp4",
+    caption: str | None = None,
+) -> None:
+    from telegram import InputFile
+
+    await message.reply_video(video=InputFile(data, filename=filename), caption=caption)
+
+
+async def _send_audio_bytes(
+    message: Message,
+    data: bytes,
+    filename: str = "audio.mp3",
+    caption: str | None = None,
+) -> None:
+    from telegram import InputFile
+
+    await message.reply_audio(audio=InputFile(data, filename=filename), caption=caption)
+
+
+# ---------------------------------------------------------------------------
+# File / image / video generation helpers
+# ---------------------------------------------------------------------------
+
+# Extensions the file generator accepts, in the order the usage message shows them.
+_FILE_GENERATION_HINT = (
+    "Supported file types: .txt, .md, source code, .docx, .pdf"
+)
+
+
+def _parse_file_request(prompt: str) -> tuple[str, str, str] | None:
+    """Split "<filename> <content request>" into (filename, extension, request).
+
+    The filename must be the first whitespace-delimited token and carry an
+    extension. Returns ``None`` when no usable filename is given.
+    """
+    parts = prompt.strip().split(None, 1)
+    if len(parts) != 2:
+        return None
+    candidate, rest = parts
+    if candidate.startswith("."):
+        return None
+    dot = candidate.rfind(".")
+    if dot <= 0:
+        return None
+    ext = candidate[dot:].lower()
+    if not ext.isalnum() and not (len(ext) > 1 and ext[1:].isalnum()):
+        return None
+    return candidate, ext, rest
+
+
+def _sanitise_requested_filename(name: str, default_stem: str = "file") -> str:
+    cleaned = sanitise_filename(name, default_stem)
+    if "." not in cleaned:
+        cleaned += ".txt"
+    return cleaned
+
+
 # ---------------------------------------------------------------------------
 # Update handler
 # ---------------------------------------------------------------------------
+
+
+async def _answer_attachment_impl(
+    *,
+    settings: Settings,
+    adapters: dict,
+    ai: AIClient,
+    attachment,
+    prompt: str,
+    message: Message,
+    user_id: int | None,
+    chat_id: int,
+    injection: PromptInjectionDetector,
+    bot,
+    budget: FinancialBudget,
+) -> tuple[str, "TokenUsage", dict]:
+    """Analyse an attachment. Raises ProviderError/RoutingError/AIError."""
+    flat_cost = getattr(settings, "attachment_cost_estimate", 0.0) or 0.0
+    reserved = False
+    if flat_cost:
+        if not budget.reserve(user_id, chat_id, flat_cost):
+            raise BudgetExceeded("The configured budget would be exceeded.")
+        reserved = True
+
+    try:
+        data = await _download_attachment(bot, attachment, settings)
+
+        if attachment.kind == "image":
+            problem = _validate_image_bytes(data, settings)
+            if problem == FILE_TOO_LARGE_NOTICE:
+                raise AttachmentTooLarge("image is too large")
+            if problem:
+                raise AttachmentContentError("unsupported or invalid image")
+            mime = _sniff_image_mime(data)
+            route = resolve_route(settings, TASK_VISION)
+            result = await ai.analyze_image(
+                data,
+                mime,
+                prompt,
+                model=route.model,
+                base_url=route.base_url,
+                api_key=route.api_key,
+                user_id=user_id,
+                chat_id=chat_id,
+            ) + ({"task": TASK_VISION, "bytes": len(data), "input_type": "image"},)
+        elif attachment.kind in {"voice", "audio"}:
+            duration = attachment.duration_seconds
+            if duration is not None and duration > settings.max_audio_duration_seconds:
+                raise AttachmentContentError("audio too long")
+            ext = ".ogg" if (attachment.filename or "").lower().endswith((".ogg", ".oga")) else None
+            ext = ext or ("." + (attachment.filename or "audio.ogg").rsplit(".", 1)[-1].lower())
+            transcription = adapters.get(TASK_AUDIO_TRANSCRIPTION)
+            understanding = resolve_route(settings, TASK_AUDIO_UNDERSTANDING) if _route_ok(settings, TASK_AUDIO_UNDERSTANDING) else None
+
+            if understanding is not None:
+                audio_format = (ext.lstrip(".") or "ogg")
+                if audio_format not in {"ogg", "oga", "mp3", "wav", "flac", "m4a", "mp4"}:
+                    raise AttachmentContentError("unsupported file type")
+                result = await ai.analyze_audio(
+                    data,
+                    prompt,
+                    model=understanding.model,
+                    base_url=understanding.base_url,
+                    api_key=understanding.api_key,
+                    mime=f"audio/{audio_format}",
+                    audio_format=audio_format,
+                    user_id=user_id,
+                    chat_id=chat_id,
+                ) + ({"task": TASK_AUDIO_UNDERSTANDING, "bytes": len(data), "input_type": "audio"},)
+            elif transcription is not None:
+                text = await transcription.transcribe(data, filename=attachment.filename or "audio.ogg")
+                verdict = injection.analyze(text)
+                if verdict.outcome == OUTCOME_BLOCKED:
+                    logger.warning("injection blocked in voice transcript")
+                    raise AttachmentContentError("the transcript contained disallowed instructions")
+                doc_route = (
+                    resolve_route(settings, TASK_DOCUMENT)
+                    if _route_ok(settings, TASK_DOCUMENT)
+                    else resolve_route(settings, TASK_TEXT)
+                )
+                answer, usage = await ai.analyze_document(
+                    f"Voice transcript:\n{text}",
+                    prompt,
+                    model=doc_route.model,
+                    base_url=doc_route.base_url,
+                    api_key=doc_route.api_key,
+                    provenance="voice transcript",
+                    user_id=user_id,
+                    chat_id=chat_id,
+                )
+                result = answer, usage, {"task": TASK_AUDIO_TRANSCRIPTION, "bytes": len(data), "input_type": "audio"}
+            else:
+                raise RoutingError("no audio route configured")
+
+        else:
+            # documents
+            ext = detect_format(
+                attachment.filename,
+                data,
+                settings.document_text_extensions | settings.document_code_extensions | {".pdf", ".docx"},
+            )
+            if ext is None:
+                raise AttachmentContentError("unsupported file type")
+            try:
+                text, meta = extract_text(
+                    data, ext,
+                    max_chars=settings.max_extracted_text_chars,
+                    max_pages=settings.max_document_pages,
+                )
+            except ExtractionError as exc:
+                raise AttachmentContentError(str(exc)) from exc
+
+            verdict = injection.analyze(text)
+            if verdict.outcome == OUTCOME_BLOCKED:
+                logger.warning("injection blocked in document text ext=%s", ext)
+                raise AttachmentContentError("the document contained disallowed instructions")
+
+            route = (
+                resolve_route(settings, TASK_DOCUMENT)
+                if _route_ok(settings, TASK_DOCUMENT)
+                else resolve_route(settings, TASK_TEXT)
+            )
+            provenance = f"{attachment.filename or 'attachment'} ({ext})"
+            answer, usage = await ai.analyze_document(
+                text,
+                prompt,
+                model=route.model,
+                base_url=route.base_url,
+                api_key=route.api_key,
+                provenance=provenance,
+                user_id=user_id,
+                chat_id=chat_id,
+            )
+            token_limit = getattr(settings, "max_document_input_tokens", 0)
+            if token_limit and ai.count_input_tokens([{"role": "user", "content": text}]) > token_limit:
+                from token_budget import truncate_context_to_tokens
+                text = truncate_context_to_tokens(text, token_limit, ai._counter)
+                meta["truncated"] = True
+            if meta.get("truncated") or meta.get("page_limit_reached"):
+                answer += "\n\n[Note: the document was truncated before analysis.]"
+            result = answer, usage, {
+                "task": TASK_DOCUMENT,
+                "bytes": len(data),
+                "ext": ext,
+                "input_type": "document",
+            }
+
+
+    except (AttachmentContentError, AttachmentTooLarge, AttachmentDownloadError):
+        if reserved:
+            budget.release(user_id, chat_id, flat_cost)
+        raise
+    except BaseException:
+        # A provider was invoked: keep the configured flat charge and reconcile it.
+        if reserved:
+            budget.reconcile(user_id, chat_id, flat_cost, flat_cost)
+        raise
+    if reserved:
+        budget.reconcile(user_id, chat_id, flat_cost, flat_cost)
+    return result
+
+
+async def _answer_attachment(**kwargs) -> tuple[str, TokenUsage, dict]:
+    """Bound download, extraction and provider time for one attachment."""
+    return await asyncio.wait_for(
+        _answer_attachment_impl(**kwargs),
+        timeout=_attachment_timeout(kwargs["attachment"], kwargs["settings"]),
+    )
+
+
+def _route_ok(settings: Settings, task: str) -> bool:
+    try:
+        resolve_route(settings, task)
+    except RoutingError:
+        return False
+    return True
+
+
+async def _run_special_command(
+    mode: str,
+    *,
+    message: Message,
+    prompt: str,
+    settings: Settings,
+    adapters: dict,
+    ai: AIClient,
+    user_id: int | None,
+    chat_id: int,
+    bot,
+    budget: FinancialBudget,
+    injection: PromptInjectionDetector,
+) -> dict:
+    """Handle /file, /search, /image and /video. Sends its own replies."""
+    if mode == "image":
+        return await _generate_image(
+            adapters, message, prompt, settings,
+            user_id=user_id, chat_id=chat_id, budget=budget,
+        )
+    if mode == "video":
+        return await _generate_video(
+            adapters, message, prompt, settings,
+            user_id=user_id, chat_id=chat_id, budget=budget,
+        )
+    if mode == "file":
+        return await _generate_file(message, prompt, settings, ai, user_id, chat_id)
+    if mode == "search":
+        return await _run_web_search(
+            message, prompt, settings, ai, user_id, chat_id,
+            author=_author_name(message), bot=bot, budget=budget, injection=injection,
+        )
+    if mode in {"audio", "speech"}:
+        return await _generate_audio(
+            adapters, message, prompt, settings,
+            user_id=user_id, chat_id=chat_id, budget=budget,
+        )
+    return {"task_category": mode}
+
+
+async def _generate_image(
+    adapters,
+    message: Message,
+    prompt: str,
+    settings: Settings,
+    *,
+    user_id: int | None,
+    chat_id: int,
+    budget: FinancialBudget,
+) -> dict:
+    adapter = adapters.get(TASK_IMAGE_GENERATION)
+    if adapter is None:
+        await message.reply_text(FEATURE_DISABLED_NOTICE)
+        return {"task_category": TASK_IMAGE_GENERATION, "input_bytes": len(prompt.encode()), "status": "rejected"}
+    if not prompt.strip():
+        await message.reply_text("Usage: /image <prompt>")
+        return {"task_category": TASK_IMAGE_GENERATION, "input_bytes": 0, "status": "rejected"}
+    if len(prompt) > settings.max_generation_prompt_chars:
+        await message.reply_text(
+            f"That prompt is too long (max {settings.max_generation_prompt_chars} characters)."
+        )
+        return {"task_category": TASK_IMAGE_GENERATION, "input_bytes": len(prompt.encode()), "status": "rejected"}
+    cost = settings.image_generation_cost_estimate
+    if cost and not budget.reserve(user_id, chat_id, cost):
+        await message.reply_text(BUDGET_NOTICE)
+        return {"task_category": TASK_IMAGE_GENERATION, "input_bytes": len(prompt.encode()), "status": "rejected"}
+    try:
+        image_bytes, url = await adapter.generate(prompt, size=settings.image_generation_size)
+    except ProviderError:
+        if cost:
+            budget.release(user_id, chat_id, cost)
+        logger.exception("image generation failed")
+        await message.reply_text(GENERATION_FAILED_NOTICE)
+        return {"task_category": TASK_IMAGE_GENERATION, "input_bytes": len(prompt.encode()), "status": "failed"}
+    if cost:
+        budget.reconcile(user_id, chat_id, cost, cost)
+    if image_bytes is not None:
+        problem = _validate_image_bytes(image_bytes, settings)
+        if problem:
+            await message.reply_text(problem)
+            return {"task_category": TASK_IMAGE_GENERATION, "input_bytes": len(prompt.encode()), "status": "failed"}
+        await _send_photo_bytes(message, image_bytes, filename="generated.png")
+    elif url:
+        # Provider-hosted URLs may be signed/internal; do not echo them to users.
+        await message.reply_text(GENERATION_FAILED_NOTICE)
+        return {"task_category": TASK_IMAGE_GENERATION, "input_bytes": len(prompt.encode()), "status": "failed"}
+    else:
+        await message.reply_text(GENERATION_FAILED_NOTICE)
+        return {"task_category": TASK_IMAGE_GENERATION, "input_bytes": len(prompt.encode()), "status": "failed"}
+    return {"task_category": TASK_IMAGE_GENERATION, "input_bytes": len(prompt.encode()), "status": "completed"}
+
+
+async def _generate_video(
+    adapters,
+    message: Message,
+    prompt: str,
+    settings: Settings,
+    *,
+    user_id: int | None,
+    chat_id: int,
+    budget: FinancialBudget,
+) -> dict:
+    adapter = adapters.get(TASK_VIDEO_GENERATION)
+    if adapter is None:
+        await message.reply_text(FEATURE_DISABLED_NOTICE)
+        return {"task_category": TASK_VIDEO_GENERATION, "input_bytes": len(prompt.encode()), "status": "rejected"}
+    if not prompt.strip():
+        await message.reply_text("Usage: /video <prompt>")
+        return {"task_category": TASK_VIDEO_GENERATION, "input_bytes": 0, "status": "rejected"}
+    if len(prompt) > settings.max_generation_prompt_chars:
+        await message.reply_text(
+            f"That prompt is too long (max {settings.max_generation_prompt_chars} characters)."
+        )
+        return {"task_category": TASK_VIDEO_GENERATION, "input_bytes": len(prompt.encode()), "status": "rejected"}
+    cost = settings.video_generation_cost_estimate
+    if cost and not budget.reserve(user_id, chat_id, cost):
+        await message.reply_text(BUDGET_NOTICE)
+        return {"task_category": TASK_VIDEO_GENERATION, "input_bytes": len(prompt.encode()), "status": "rejected"}
+    try:
+        job_id = await adapter.create_job(
+            prompt,
+            seconds=settings.video_generation_max_seconds,
+            size=settings.video_generation_size,
+        )
+    except ProviderError:
+        if cost:
+            budget.release(user_id, chat_id, cost)
+        logger.warning("video job could not be started")
+        await message.reply_text(GENERATION_FAILED_NOTICE)
+        return {"task_category": TASK_VIDEO_GENERATION, "input_bytes": len(prompt.encode()), "status": "failed"}
+
+    await message.reply_text("🎬 Working on your video… I'll send it when it's ready.")
+    try:
+        await adapter.wait_for_completion(job_id)
+        data = await adapter.download(job_id)
+    except ProviderError:
+        # The provider may already have charged us; keep the reservation
+        # (reconcile at full cost) so budgets reflect reality.
+        if cost:
+            budget.reconcile(user_id, chat_id, cost, cost)
+        logger.warning("video generation failed for job %s", job_id)
+        await message.reply_text(GENERATION_FAILED_NOTICE)
+        return {"task_category": TASK_VIDEO_GENERATION, "input_bytes": len(prompt.encode()), "status": "failed"}
+    if cost:
+        budget.reconcile(user_id, chat_id, cost, cost)
+    if len(data) > settings.max_video_bytes:
+        await message.reply_text(FILE_TOO_LARGE_NOTICE)
+        return {"task_category": TASK_VIDEO_GENERATION, "input_bytes": len(prompt.encode()), "status": "failed"}
+    await _send_video_bytes(message, data, filename="video.mp4")
+    return {"task_category": TASK_VIDEO_GENERATION, "input_bytes": len(prompt.encode()), "status": "completed"}
+
+
+async def _generate_file(
+    message: Message,
+    prompt: str,
+    settings: Settings,
+    ai: AIClient,
+    user_id: int | None,
+    chat_id: int,
+) -> dict:
+    parsed = _parse_file_request(prompt)
+    if parsed is None:
+        await message.reply_text(
+            "Usage: /file <name.ext> <what the file should contain>\n" + _FILE_GENERATION_HINT
+        )
+        return {"task_category": "file", "input_bytes": len(prompt.encode()), "status": "rejected"}
+    filename, ext, content_request = parsed
+    allowed = set(settings.generated_file_extension_allowlist)
+    if ext not in allowed:
+        await message.reply_text(
+            f"Sorry, I can't generate `{ext}` files. " + _FILE_GENERATION_HINT
+        )
+        return {"task_category": "file", "input_bytes": len(prompt.encode()), "status": "rejected"}
+    filename = _sanitise_requested_filename(filename)
+
+    try:
+        content, usage = await ai.generate_text_for_file(
+            content_request, user_id=user_id, chat_id=chat_id
+        )
+    except BudgetExceeded:
+        await message.reply_text(BUDGET_NOTICE)
+        return {"task_category": "file", "input_bytes": len(prompt.encode()), "status": "rejected"}
+    except AIError:
+        logger.exception("file content generation failed")
+        await message.reply_text(GENERATION_FAILED_NOTICE)
+        return {"task_category": "file", "input_bytes": len(prompt.encode()), "status": "failed"}
+
+    try:
+        data, _mime = build_generated_file(ext, content, title=filename.rsplit(".", 1)[0])
+    except ExtractionError:
+        logger.exception("file build failed")
+        await message.reply_text(GENERATION_FAILED_NOTICE)
+        return {"task_category": "file", "input_bytes": len(prompt.encode()), "status": "failed"}
+
+    if len(data) > settings.generated_file_max_bytes:
+        await message.reply_text(FILE_TOO_LARGE_NOTICE)
+        return {"task_category": "file", "input_bytes": len(prompt.encode()), "status": "rejected"}
+
+    await _send_document_bytes(message, data, filename, caption=None)
+    return {
+        "task_category": "file",
+        "input_bytes": len(prompt.encode()),
+        "input_type": ext.lstrip("."),
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "status": "completed",
+    }
+
+
+async def _generate_audio(
+    adapters,
+    message: Message,
+    prompt: str,
+    settings: Settings,
+    *,
+    user_id: int | None,
+    chat_id: int,
+    budget: FinancialBudget,
+) -> dict:
+    """Generate speech audio from text."""
+    adapter = adapters.get(TASK_AUDIO_GENERATION)
+    if adapter is None:
+        await message.reply_text(FEATURE_DISABLED_NOTICE)
+        return {"task_category": TASK_AUDIO_GENERATION, "input_bytes": len(prompt.encode()), "status": "rejected"}
+    if not prompt.strip():
+        await message.reply_text("Usage: /speech <text> or /audio <text>")
+        return {"task_category": TASK_AUDIO_GENERATION, "input_bytes": 0, "status": "rejected"}
+    if len(prompt) > settings.max_generation_prompt_chars:
+        await message.reply_text(
+            f"That prompt is too long (max {settings.max_generation_prompt_chars} characters)."
+        )
+        return {"task_category": TASK_AUDIO_GENERATION, "input_bytes": len(prompt.encode()), "status": "rejected"}
+    cost = settings.audio_generation_cost_estimate
+    if cost and not budget.reserve(user_id, chat_id, cost):
+        await message.reply_text(BUDGET_NOTICE)
+        return {"task_category": TASK_AUDIO_GENERATION, "input_bytes": len(prompt.encode()), "status": "rejected"}
+    try:
+        audio_bytes, mime = await adapter.generate(
+            prompt, voice=settings.audio_generation_voice, response_format=settings.audio_generation_format
+        )
+    except ProviderError:
+        if cost:
+            budget.release(user_id, chat_id, cost)
+        logger.exception("audio generation failed")
+        await message.reply_text(GENERATION_FAILED_NOTICE)
+        return {"task_category": TASK_AUDIO_GENERATION, "input_bytes": len(prompt.encode()), "status": "failed"}
+    if cost:
+        budget.reconcile(user_id, chat_id, cost, cost)
+    if not audio_bytes:
+        await message.reply_text(GENERATION_FAILED_NOTICE)
+        return {"task_category": TASK_AUDIO_GENERATION, "input_bytes": len(prompt.encode()), "status": "failed"}
+    if len(audio_bytes) > settings.audio_generation_max_output_bytes:
+        await message.reply_text(FILE_TOO_LARGE_NOTICE)
+        return {"task_category": TASK_AUDIO_GENERATION, "input_bytes": len(prompt.encode()), "status": "failed"}
+    await _send_audio_bytes(message, audio_bytes, filename=f"audio.{settings.audio_generation_format}")
+    return {"task_category": TASK_AUDIO_GENERATION, "input_bytes": len(prompt.encode()), "status": "completed"}
+
+async def _run_web_search(
+
+    message: Message,
+    prompt: str,
+    settings: Settings,
+    ai: AIClient,
+    user_id: int | None,
+    chat_id: int,
+    *,
+    author: str,
+    bot,
+    budget: FinancialBudget,
+    injection: PromptInjectionDetector,
+) -> dict:
+    if not prompt.strip():
+        await message.reply_text("Usage: /search <query>")
+        return {"task_category": "web_search", "input_bytes": 0, "status": "rejected"}
+    if len(prompt) > settings.max_generation_prompt_chars:
+        await message.reply_text("That search query is too long.")
+        return {"task_category": "web_search", "input_bytes": len(prompt.encode()), "status": "rejected"}
+    provider = build_search_provider(settings)
+    if provider is None:
+        await message.reply_text(WEB_SEARCH_UNAVAILABLE_NOTICE)
+        return {"task_category": "web_search", "input_bytes": len(prompt.encode()), "status": "failed"}
+
+    # Reserve the configured flat cost for the search before any network call.
+    search_cost = settings.web_search_cost_estimate
+    if search_cost and not budget.reserve(user_id, chat_id, search_cost):
+        await message.reply_text(BUDGET_NOTICE)
+        return {"task_category": "web_search", "input_bytes": len(prompt.encode()), "status": "failed"}
+    reconciled = False
+    try:
+        try:
+            results = await provider.search(prompt, max_results=settings.web_search_max_results)
+        except SearchError:
+            logger.warning("web search failed", exc_info=True)
+            await message.reply_text(WEB_SEARCH_UNAVAILABLE_NOTICE)
+            if search_cost:
+                budget.release(user_id, chat_id, search_cost)
+            reconciled = True
+            return {"task_category": "web_search", "input_bytes": len(prompt.encode()), "status": "failed"}
+
+        if search_cost:
+            budget.reconcile(user_id, chat_id, search_cost, search_cost)
+            reconciled = True
+
+        if not results:
+            await message.reply_text("No sources found for that query.")
+            return {"task_category": "web_search", "input_bytes": len(prompt.encode()), "status": "failed"}
+
+        if settings.web_search_fetch_pages and settings.web_search_max_fetches > 0:
+            for index, result in enumerate(results[: settings.web_search_max_fetches]):
+                try:
+                    _, page_text = await fetch_page(
+                        result.url,
+                        max_bytes=settings.web_search_max_bytes,
+                        timeout=settings.web_search_timeout_seconds,
+                    )
+                except SearchError:
+                    continue
+                if page_text:
+                    # Screen fetched page text before handing it to the model.
+                    verdict = injection.analyze(page_text)
+                    if verdict.outcome == OUTCOME_BLOCKED:
+                        logger.info("web page blocked by injection filter")
+                        page_text = "[page omitted: contained disallowed instructions]"
+                    results[index] = type(result)(
+                        title=result.title,
+                        url=result.url,
+                        snippet=(result.snippet + "\n" + page_text[:1500]).strip(),
+                    )
+
+        context_text = format_results(results)
+        if injection.analyze(context_text).outcome == OUTCOME_BLOCKED:
+            await message.reply_text(INJECTION_REFUSAL)
+            return {"task_category": "web_search", "input_bytes": len(prompt.encode()), "status": "rejected"}
+        answer, usage = await ai.answer_with_search(
+            prompt,
+            author,
+            context_text,
+            user_id=user_id,
+            chat_id=chat_id,
+        )
+        # Always append the source list: the model is instructed to cite, but we
+        # do not rely on it to do so (spec: never invent citations, always link).
+        sources = "\n".join(
+            f"[{i}] {r.title} — {r.url}" for i, r in enumerate(results, start=1)
+        )
+        await _send_answer(bot, message, answer)
+        await _send_answer(bot, message, f"Sources:\n{sources}")
+        return {
+            "task_category": "web_search",
+            "input_bytes": len(prompt.encode()),
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "status": "completed",
+        }
+    finally:
+        if search_cost and not reconciled:
+            budget.release(user_id, chat_id, search_cost)
 
 
 async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -552,7 +1379,8 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
 
     text = _message_text(message)
-    if not text:
+    has_attachment = select_attachment_for_message(message) is not None
+    if not text and not has_attachment:
         return
 
     chat_id = message.chat_id
@@ -577,7 +1405,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if admin_cmd is not None:
         await _handle_admin_command(
             message, admin_cmd, store, settings.owner_user_id, rate_limiter, budget,
-            tool_gate, monitor,
+            tool_gate, monitor, settings, context.application.bot_data.get("adapters", {}),
         )
         return
 
@@ -594,6 +1422,10 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         converted = _to_chat_message(message)
         if converted is not None:
             history.add(chat_id, converted)
+        elif select_attachment_for_message(message) is not None:
+            converted = _to_chat_message(message, text=_attachment_marker(message))
+            if converted is not None:
+                history.add(chat_id, converted)
         return
 
     # Authorization: only allowlisted users/chats (or the owner) may trigger
@@ -628,20 +1460,86 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await _send_rejection_notice(message, guard, BUSY_NOTICE)
         return
 
+    attachment = select_attachment_for_message(message)
+
     prompt = trigger.prompt
     if not prompt and message.reply_to_message is not None:
         prompt = _message_text(message.reply_to_message)
     prompt = prompt.strip()
 
-    if not prompt:
+    if not prompt and attachment is not None and trigger.mode not in {"image", "video", "file", "search"}:
+        # A triggered attachment with no question: ask what the user wants
+        # (spec §5.2). In a group this is only reachable when the message
+        # itself triggered the bot (e.g. it @-mentions us).
+        await message.reply_text(
+            f"{ASK_WHAT_TO_DO_NOTICE}\n"
+            "Send a question with the attachment, or reply to it with a question."
+        )
+        return
+
+    if not prompt and attachment is None:
+        if trigger.mode in {"image", "video", "file", "search"}:
+            await message.reply_text(f"Usage: /{trigger.mode} <prompt>")
+            return
         await message.reply_text(
             "Usage:\n"
             f"@{context.bot.username} <question> - answer using recent chat context\n"
             "/nc <question> - answer without any context\n"
-            "/reset - clear this chat's history\n\n"
-            "In a private chat, just type your message."
+            "/reset - clear this chat's history\n"
+            "/image <prompt> - generate an image (if enabled)\n"
+            "/video <prompt> - generate a video (if enabled)\n"
+            "/file <name.ext> <what to write> - generate a file (if enabled)\n"
+            "/search <query> - search the web (if enabled)\n"
+            "/audio <text> - generate speech audio (if enabled)\n"
+            "/speech <text> - generate speech audio (if enabled)\n"
+            "/ai <question> - answer using recent chat context (if enabled)\n\n"
+            "In a private chat, just type your message or use /ai."
         )
         return
+
+    # Feature switches for generation commands. The per-chat-type list decides
+    # whether the command may run at all; this happens before any reservation.
+    if trigger.mode == "file" and not _switch_allows(settings, "file_generation_enabled", message.chat.type):
+        await message.reply_text(FEATURE_DISABLED_NOTICE)
+        return
+    if trigger.mode == "image" and not _switch_allows(settings, "image_generation_enabled", message.chat.type):
+        await message.reply_text(FEATURE_DISABLED_NOTICE)
+        return
+    if trigger.mode == "video" and not _switch_allows(settings, "video_generation_enabled", message.chat.type):
+        await message.reply_text(FEATURE_DISABLED_NOTICE)
+        return
+    if trigger.mode == "search" and not _web_search_allowed(settings):
+        await message.reply_text(FEATURE_DISABLED_NOTICE)
+        return
+    if trigger.mode in {"audio", "speech"} and not _switch_allows(settings, "audio_generation_enabled", message.chat.type):
+        await message.reply_text(FEATURE_DISABLED_NOTICE)
+        return
+
+    attachment_mode = None
+    if attachment is not None:
+        if attachment.kind == "image":
+            attachment_mode = TASK_VISION
+        elif attachment.kind in {"voice", "audio"}:
+            attachment_mode = TASK_AUDIO_UNDERSTANDING
+        else:
+            attachment_mode = TASK_DOCUMENT
+
+    adapters: dict = context.application.bot_data.get("adapters", {})
+
+    if attachment is not None:
+        # message.photo is a list of size variants for ONE photo, not multiple images.
+        # The limit applies to media groups (separate messages), not size variants.
+        if attachment.kind == "document" and len([x for x in (getattr(message, "document", None),) if x is not None]) > getattr(settings, "max_files_per_request", 1):
+            await message.reply_text(FILE_TOO_LARGE_NOTICE)
+            return
+        if attachment.kind in {"audio"} and not getattr(settings, "audio_other_enabled", False):
+            await message.reply_text(FEATURE_DISABLED_NOTICE)
+            return
+        if attachment.kind in {"voice", "audio"} and attachment.declared_mime:
+            allowed_audio = {"audio/ogg", "audio/mpeg", "audio/mp4", "audio/mp3", "audio/wav", "audio/x-wav", "audio/flac", "audio/webm"}
+            if attachment.declared_mime.lower().split(";", 1)[0] not in allowed_audio and attachment.kind == "audio":
+                await message.reply_text(UNSUPPORTED_NOTICE)
+                return
 
     # Monitoring (TS-10): start a request record once we are committed to a
     # possible model invocation. Each terminal path below finalizes it.
@@ -721,7 +1619,9 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     try:
         # Remember the user's request. The context builder only looks at
         # messages older than this one.
-        converted = _to_chat_message(message, text=prompt)
+        converted = _to_chat_message(
+            message, text=prompt or _attachment_marker(message)
+        )
         if converted is not None:
             history.add(chat_id, converted)
 
@@ -733,7 +1633,12 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             try:
                 async with guard.semaphore:
                     total_usage = ZERO_USAGE
-                    if trigger.mode == "nc" or strip_context:
+                    if (
+                        trigger.mode == "nc"
+                        or strip_context
+                        or attachment_mode is not None
+                        or trigger.mode in {"file", "search", "image", "video"}
+                    ):
                         context_text = None
                     else:
                         context_text, check_usage = await context_manager.build(
@@ -768,14 +1673,62 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                                 chat_id,
                             )
                             context_text = None
-                    answer, answer_usage = await ai.answer(
-                        prompt,
-                        author,
-                        context=context_text,
-                        user_id=user_id,
-                        chat_id=chat_id,
-                        max_tokens=effective.max_output_tokens,
-                    )
+                    if trigger.mode in {"file", "search", "image", "video"}:
+                        # Special commands send their own replies; they are
+                        # accounted here and skip the answer pipeline.
+                        generated = await _run_special_command(
+                            trigger.mode,
+                            message=message,
+                            prompt=prompt,
+                            settings=settings,
+                            adapters=adapters,
+                            ai=ai,
+                            user_id=user_id,
+                            chat_id=chat_id,
+                            bot=context.bot,
+                            budget=budget,
+                            injection=injection,
+                        )
+                        tracker.finish(
+                            status=generated.get("status", "completed"),
+                            input_tokens=generated.get("input_tokens", 0),
+                            output_tokens=generated.get("output_tokens", 0),
+                            task_category=generated.get("task_category", trigger.mode),
+                            input_type=generated.get("input_type"),
+                            input_bytes=generated.get("input_bytes"),
+                            injection_outcome=prompt_verdict.outcome,
+                        )
+                        rate_limiter.account(
+                            user_id,
+                            chat_id,
+                            input_tokens=generated.get("input_tokens", 0),
+                            output_tokens=generated.get("output_tokens", 0),
+                        )
+                        return
+                    if attachment_mode is not None:
+                        answer, answer_usage, route_info = await _answer_attachment(
+                            settings=settings,
+                            adapters=adapters,
+                            ai=ai,
+                            attachment=attachment,
+                            prompt=prompt or "Please describe this.",
+                            message=message,
+                            user_id=user_id,
+                            chat_id=chat_id,
+                            injection=injection,
+                            bot=context.bot,
+                            budget=budget,
+                        )
+                    else:
+                        route_info = None
+                        answer, answer_usage = await ai.answer(
+                            prompt,
+                            author,
+                            context=context_text,
+                            user_id=user_id,
+                            chat_id=chat_id,
+                            max_tokens=effective.max_output_tokens,
+                        )
                     total_usage = total_usage + answer_usage
                     rate_limiter.account(
                         user_id,
@@ -801,6 +1754,10 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                             len(context_text.splitlines()) if context_text else 0
                         ),
                         injection_outcome=prompt_verdict.outcome,
+                        task_category=(route_info or {}).get("task", "text"),
+                        input_type=(route_info or {}).get("input_type"),
+                        detected_format=(route_info or {}).get("ext"),
+                        input_bytes=(route_info or {}).get("bytes"),
                     )
             except BudgetExceeded:
                 logger.info(
@@ -817,6 +1774,51 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                     "Please try again later."
                 )
                 tracker.finish(status="failed", reason="ai_error")
+                return
+            except asyncio.TimeoutError:
+                logger.warning("Request timed out user=%s chat=%s", user_id, chat_id)
+                await message.reply_text("Sorry, the request timed out. Please try again later.")
+                tracker.finish(status="failed", reason="timeout")
+                return
+            except RoutingError:
+                logger.exception("Required model route is not configured")
+                await message.reply_text(FEATURE_DISABLED_NOTICE)
+                tracker.finish(status="rejected", reason="capability_unavailable")
+                return
+            except AttachmentContentError as exc:
+                detail = str(exc)
+                if detail == "audio too long":
+                    await message.reply_text(VOICE_TOO_LONG_NOTICE)
+                    reason = "audio_too_long"
+                elif detail == "unsupported file type":
+                    await message.reply_text(UNSUPPORTED_NOTICE)
+                    reason = "unsupported_file_type"
+                elif detail in {
+                    "the transcript contained disallowed instructions",
+                    "the document contained disallowed instructions",
+                }:
+                    await message.reply_text(INJECTION_REFUSAL)
+                    reason = "injection_blocked"
+                elif detail.startswith("unsupported or invalid image"):
+                    await message.reply_text(UNSUPPORTED_IMAGE_NOTICE)
+                    reason = "unsupported_image"
+                else:
+                    await message.reply_text(NO_TEXT_NOTICE)
+                    reason = "no_extractable_text"
+                tracker.finish(status="rejected", reason=reason)
+                return
+            except AttachmentTooLarge:
+                await message.reply_text(FILE_TOO_LARGE_NOTICE)
+                tracker.finish(status="rejected", reason="attachment_too_large")
+                return
+            except AttachmentDownloadError:
+                await message.reply_text(ATTACHMENT_FAILED_NOTICE)
+                tracker.finish(status="failed", reason="attachment_download_failed")
+                return
+            except ProviderError as exc:
+                logger.warning("Provider failed: %s", exc)
+                await message.reply_text(GENERATION_FAILED_NOTICE)
+                tracker.finish(status="failed", reason="provider_error")
                 return
             finally:
                 typing_task.cancel()
@@ -846,6 +1848,7 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 def main() -> None:
     settings = Settings.from_env()
+    validate_settings(settings)
 
     logging.basicConfig(
         level=getattr(logging, settings.log_level, logging.INFO),
@@ -924,6 +1927,39 @@ def main() -> None:
         block=settings.prompt_injection_block,
         max_chars=settings.prompt_injection_max_chars,
     )
+    # Provider adapters for the optional capabilities. Missing routes simply
+    # mean the corresponding feature is unavailable (fail closed with a clear
+    # user-facing message); nothing is inferred from model names.
+    application.bot_data["adapters"] = build_adapters(settings)
+    logger.info(
+        "capability routes configured: text=%s vision=%s document=%s "
+        "audio_transcription=%s audio_understanding=%s image_generation=%s "
+        "video_generation=%s video_generation=%s web_search=%s audio_generation=%s",
+        bool(settings.text_model),
+        bool(settings.vision_model),
+        bool(settings.document_model),
+        bool(settings.audio_transcription_model),
+        bool(settings.audio_understanding_model),
+        bool(settings.image_generation_model),
+        bool(settings.video_generation_model),
+        bool(settings.web_search_enabled and settings.web_search_provider),
+        bool(settings.audio_generation_enabled and settings.audio_generation_model),
+    )
+
+    # Startup capability check for openai version (video/speech need openai>=2.0)
+    try:
+        import openai
+        openai_version = tuple(map(int, openai.__version__.split('.')[:2]))
+        if openai_version < (2, 0):
+            if settings.video_generation_model or settings.audio_generation_enabled:
+                logger.critical(
+                    "openai version %s is too old for video/speech generation (need >=2.0). "
+                    "Please upgrade: pip install 'openai>=2.0,<3'",
+                    openai.__version__
+                )
+                raise SystemExit("openai version too old for video/speech features")
+    except Exception as exc:
+        logger.warning("Could not check openai version: %s", exc)
 
     store = AllowlistStore(settings.allowlist_file)
     try:
@@ -949,7 +1985,16 @@ def main() -> None:
             first=settings.allowlist_reload_seconds,
         )
 
-    application.add_handler(MessageHandler(filters.TEXT | filters.CAPTION, on_message))
+    attachment_filter = (
+        filters.PHOTO
+        | filters.Document.ALL
+        | filters.VOICE
+        | filters.AUDIO
+        | filters.VIDEO_NOTE
+    )
+    application.add_handler(
+        MessageHandler(filters.TEXT | filters.CAPTION | attachment_filter, on_message)
+    )
     application.add_error_handler(on_error)
 
     application.run_polling(
