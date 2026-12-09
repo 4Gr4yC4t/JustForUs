@@ -81,6 +81,11 @@ In a **private chat**, just type your message — every message is answered with
 context, no mention needed. Use `/nc` when you want an answer without context
 and `/reset` to clear the conversation history.
 
+**Forwarded messages in private chats** are not auto-replied to. They are recorded
+into history so you can then send a follow-up message with instructions (e.g.
+"summarize this" or "translate this"). This lets you forward a message first,
+then tell the bot what to do with it.
+
 You can also reply to a message and use a command or mention:
 
 ```text
@@ -301,6 +306,10 @@ trusted configuration strictly separate:
 - Forwarded messages are labelled with their origin (`[forwarded from …]`) and
   replies are attributed through the reply chain, so provenance survives
   context construction.
+- In **private chats**, forwarded messages are **not auto-replied to** — they are
+  only recorded to history. This lets a user forward a message and then send a
+  follow-up with instructions (e.g. "summarize this") without the bot responding
+  prematurely.
 - API keys and the bot token are never placed in model context; they go only
   to the provider client.
 - The context-sufficiency check is structured model output. Its answer is

@@ -1417,6 +1417,18 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     trigger = parse_trigger(text, context.bot.username, message.chat.type)
     author = _author_name(message)
 
+    # In private chats, don't auto-reply to forwarded messages.
+    # This lets users forward a message first, then send a follow-up with instructions.
+    if message.chat.type == "private" and getattr(message, "forward_date", None) is not None:
+        converted = _to_chat_message(message)
+        if converted is not None:
+            history.add(chat_id, converted)
+        elif select_attachment_for_message(message) is not None:
+            converted = _to_chat_message(message, text=_attachment_marker(message))
+            if converted is not None:
+                history.add(chat_id, converted)
+        return
+
     if trigger is None:
         # Keep normal group chatter for future requests, but stay silent.
         converted = _to_chat_message(message)
